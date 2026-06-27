@@ -1,0 +1,1961 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gann Analyzer Pro</title>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 0; background: #070d18; }
+    select, input, button { font-family: monospace; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useMemo, useEffect } = React;
+
+
+// ─── utilities ───────────────────────────────────────
+function norm(x) { return ((x % 360) + 360) % 360; }
+function d2r(d)  { return d * Math.PI / 180; }
+function r2d(r)  { return r * 180 / Math.PI; }
+
+// ─── Square of Nine ──────────────────────────────────
+function getS9Levels(price) {
+  if (!price || price <= 0) return [];
+  const sq   = Math.sqrt(price);
+  const base = Math.round(sq / 0.125) * 0.125;
+  const out  = [];
+  for (let n = -8; n <= 8; n++) {
+    const root  = parseFloat((base + n * 0.125).toFixed(4));
+    if (root <= 0) continue;
+    const level = parseFloat((root * root).toFixed(2));
+    const ang   = ((n % 8 + 8) % 8) * 45;
+    const isCur = Math.abs(level - price) < 0.01;
+    out.push({
+      level, root, n, angle: ang,
+      pct:  parseFloat(((level - price) / price * 100).toFixed(2)),
+      type: isCur ? "C" : level > price ? "R" : "S",
+      isCardinal: [0, 90, 180, 270].includes(ang),
+      color: isCur ? "#fbbf24" : level > price ? "#f87171" : "#4ade80",
+    });
+  }
+  return out.sort((a, b) => a.level - b.level);
+}
+
+// ─── Spiral grid ─────────────────────────────────────
+function buildSpiral(sz) {
+  const g = Array.from({ length: sz }, () => Array(sz).fill(0));
+  let x = Math.floor(sz / 2), y = Math.floor(sz / 2), num = 1, s = 1;
+  g[y][x] = num++;
+  while (num <= sz * sz) {
+    for (let i = 0; i < s && num <= sz * sz; i++) { x = Math.min(x + 1, sz - 1); g[y][x] = num++; }
+    for (let i = 0; i < s && num <= sz * sz; i++) { y = Math.max(y - 1, 0);      g[y][x] = num++; }
+    s++;
+    for (let i = 0; i < s && num <= sz * sz; i++) { x = Math.max(x - 1, 0);      g[y][x] = num++; }
+    for (let i = 0; i < s && num <= sz * sz; i++) { y = Math.min(y + 1, sz - 1); g[y][x] = num++; }
+    s++;
+  }
+  return g;
+}
+const SPIRAL = buildSpiral(15);
+
+// ─── Astronomy ───────────────────────────────────────
+function getJD(ds) {
+  const d = new Date(ds);
+  let y = d.getUTCFullYear(), m = d.getUTCMonth() + 1;
+  const dd = d.getUTCDate();
+  if (m <= 2) { y--; m += 12; }
+  const A = Math.floor(y / 100), B = 2 - A + Math.floor(A / 4);
+  return Math.floor(365.25 * (y + 4716)) + Math.floor(30.6001 * (m + 1)) + dd + B - 1524.5;
+}
+function jdToISO(JD) {
+  const dt = new Date((JD - 2440587.5) * 86400000);
+  const y  = dt.getUTCFullYear();
+  const m  = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d  = String(dt.getUTCDate()).padStart(2, "0");
+  return y + "-" + m + "-" + d;
+}
+function jdToLabel(JD) {
+  return new Date((JD - 2440587.5) * 86400000)
+    .toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+function sunLon(JD) {
+  const T  = (JD - 2451545) / 36525;
+  const L0 = norm(280.46646 + 36000.76983 * T);
+  const M  = norm(357.52911 + 35999.05029 * T);
+  const C  = (1.914602 - 0.004817 * T) * Math.sin(d2r(M))
+           + 0.019993 * Math.sin(2 * d2r(M))
+           + 0.000290 * Math.sin(3 * d2r(M));
+  return norm(L0 + C);
+}
+function moonLon(JD) {
+  const T  = (JD - 2451545) / 36525;
+  const Lm = 218.3164477 + 481267.88123421 * T;
+  const D  = 297.8501921 + 445267.1114034  * T;
+  const M  = 357.5291092 + 35999.0502909   * T;
+  const Mm = 134.9633964 + 477198.8675055  * T;
+  const F  = 93.2720950  + 483202.0175233  * T;
+  return norm(
+    Lm
+    + 6.289 * Math.sin(d2r(Mm))
+    - 1.274 * Math.sin(d2r(2 * D - Mm))
+    + 0.658 * Math.sin(d2r(2 * D))
+    - 0.214 * Math.sin(d2r(2 * Mm))
+    - 0.186 * Math.sin(d2r(M))
+    - 0.114 * Math.sin(d2r(2 * F))
+    + 0.059 * Math.sin(d2r(2 * D - 2 * Mm))
+    + 0.057 * Math.sin(d2r(2 * D - M - Mm))
+  );
+}
+// ─── Keplerian Planet Positions (accurate to ~1 deg) ─
+// Orbital elements at J2000.0
+const ELEMENTS = {
+  Mercury: { L0: 252.250906, n: 4.092335, omega: 77.456119,  e: 0.205634, a: 0.387098 },
+  Venus:   { L0: 181.979801, n: 1.602130, omega: 131.563703, e: 0.006773, a: 0.723330 },
+  Earth:   { L0: 100.464457, n: 0.985647, omega: 102.937350, e: 0.016708, a: 1.000000 },
+  Mars:    { L0: 355.433275, n: 0.524071, omega: 336.040689, e: 0.093405, a: 1.523679 },
+  Jupiter: { L0:  34.351519, n: 0.083091, omega:  14.727498, e: 0.048775, a: 5.202603 },
+  Saturn:  { L0:  50.077444, n: 0.033459, omega:  92.431671, e: 0.054150, a: 9.537070 },
+};
+
+function keplerE(M_rad, e) {
+  // Newton's method to solve M = E - e*sin(E)
+  let E = M_rad + e * Math.sin(M_rad);
+  for (let i = 0; i < 12; i++) {
+    const dE = (M_rad - E + e * Math.sin(E)) / (1.0 - e * Math.cos(E));
+    E += dE;
+    if (Math.abs(dE) < 1e-10) break;
+  }
+  return E;
+}
+
+function helioPos(name, days) {
+  const el = ELEMENTS[name];
+  const L     = norm(el.L0 + el.n * days);
+  const M_rad = d2r(norm(L - el.omega));
+  const E     = keplerE(M_rad, el.e);
+  const nu    = 2.0 * Math.atan2(
+    Math.sqrt(1.0 + el.e) * Math.sin(E / 2.0),
+    Math.sqrt(1.0 - el.e) * Math.cos(E / 2.0)
+  );
+  return {
+    lon: norm(r2d(nu) + el.omega),
+    r:   el.a * (1.0 - el.e * Math.cos(E)),
+  };
+}
+
+function geoLonFromHelio(name, JD) {
+  const days = JD - 2451545.0;
+  const p    = helioPos(name, days);
+  const e    = helioPos("Earth", days);
+  const pX   = p.r * Math.cos(d2r(p.lon));
+  const pY   = p.r * Math.sin(d2r(p.lon));
+  const eX   = e.r * Math.cos(d2r(e.lon));
+  const eY   = e.r * Math.sin(d2r(e.lon));
+  return norm(r2d(Math.atan2(pY - eY, pX - eX)));
+}
+function rahuLon(JD) { return norm(125.044555 - 0.05295376 * (JD - 2451545)); }
+function getAyanamsa(JD) { return 23.853 + (50.3 / 3600) * ((JD - 2451545) / 365.25); }
+
+const SIGNS = ["Aries","Taurus","Gemini","Cancer","Leo","Virgo","Libra","Scorpio","Sagittarius","Capricorn","Aquarius","Pisces"];
+const GLYPHS = ["♈","♉","♊","♋","♌","♍","♎","♏","♐","♑","♒","♓"];
+const SCOLS  = ["#ef4444","#a16207","#f59e0b","#10b981","#f97316","#84cc16","#fb923c","#f87171","#7c3aed","#60a5fa","#38bdf8","#a78bfa"];
+const NAKS   = ["Ashwini","Bharani","Krittika","Rohini","Mrigashira","Ardra","Punarvasu","Pushya","Ashlesha","Magha","P.Phalguni","U.Phalguni","Hasta","Chitra","Swati","Vishakha","Anuradha","Jyeshtha","Mula","P.Ashadha","U.Ashadha","Shravana","Dhanishtha","Shatabhisha","P.Bhadra","U.Bhadra","Revati"];
+
+function lonInfo(lon, sid, ay) {
+  const l  = sid ? norm(lon - ay) : lon;
+  const si = Math.floor(l / 30);
+  return {
+    lon: l,
+    sign: SIGNS[si],
+    glyph: GLYPHS[si],
+    scol: SCOLS[si],
+    deg: (l % 30).toFixed(2),
+    nakshatra: NAKS[Math.floor(l / (360 / 27))],
+  };
+}
+
+const PDEFS = [
+  { name: "Sun",     sym: "☉", col: "#fbbf24", spd:  0.986, approx: false, fn: function(JD) { return sunLon(JD); } },
+  { name: "Moon",    sym: "☽", col: "#e2e8f0", spd: 13.176, approx: false, fn: function(JD) { return moonLon(JD); } },
+  { name: "Mercury", sym: "☿", col: "#94a3b8", spd:  4.092, approx: false, fn: function(JD) { return geoLonFromHelio("Mercury", JD); } },
+  { name: "Venus",   sym: "♀", col: "#fb7185", spd:  1.602, approx: false, fn: function(JD) { return geoLonFromHelio("Venus", JD); } },
+  { name: "Mars",    sym: "♂", col: "#f97316", spd:  0.524, approx: false, fn: function(JD) { return geoLonFromHelio("Mars", JD); } },
+  { name: "Jupiter", sym: "♃", col: "#fde68a", spd:  0.083, approx: false, fn: function(JD) { return geoLonFromHelio("Jupiter", JD); } },
+  { name: "Saturn",  sym: "♄", col: "#7dd3fc", spd:  0.033, approx: false, fn: function(JD) { return geoLonFromHelio("Saturn", JD); } },
+  { name: "Rahu",    sym: "☊", col: "#a78bfa", spd: -0.053, approx: false, fn: function(JD) { return rahuLon(JD); } },
+  { name: "Ketu",    sym: "☋", col: "#86efac", spd: -0.053, approx: false, fn: function(JD) { return norm(rahuLon(JD) + 180); } },
+];
+
+const ASPDEFS = [
+  { name: "Conjunction", deg:   0, sym: "☌", orb: 12, col: "#fbbf24" },
+  { name: "Sextile",     deg:  60, sym: "⚹", orb:  8, col: "#4ade80" },
+  { name: "Square",      deg:  90, sym: "□", orb: 12, col: "#f87171" },
+  { name: "Trine",       deg: 120, sym: "△", orb: 12, col: "#38bdf8" },
+  { name: "Quincunx",    deg: 150, sym: "⚻", orb:  4, col: "#94a3b8" },
+  { name: "Opposition",  deg: 180, sym: "☍", orb: 12, col: "#c084fc" },
+];
+
+function getAngleBetween(l1, l2) {
+  const raw = Math.abs(norm(l1 - l2));
+  return raw > 180 ? 360 - raw : raw;
+}
+function getAspect(l1, l2) {
+  const ang = getAngleBetween(l1, l2);
+  for (let i = 0; i < ASPDEFS.length; i++) {
+    const a = ASPDEFS[i];
+    if (Math.abs(ang - a.deg) <= a.orb) {
+      return { ...a, exactOrb: parseFloat((ang - a.deg).toFixed(1)) };
+    }
+  }
+  return null;
+}
+
+function computePlanets(JD, sid) {
+  const ay = getAyanamsa(JD);
+  return PDEFS.map(function(p) {
+    const raw = p.fn(JD);
+    return { ...p, raw: raw, info: lonInfo(raw, sid, ay) };
+  });
+}
+
+// ─── Aspect date finder ───────────────────────────────
+// Key insight: for a conjunction, orb goes 48→180→0→increasing.
+// It is NOT monotone, so we cannot track a running minimum.
+// Instead: scan day-by-day and detect LOCAL MINIMA
+// (a day where orb is lower than both its neighbours).
+function findNextAspects(p1Name, p2Name, targetDeg, startJD) {
+  const p1 = PDEFS.find(function(p) { return p.name === p1Name; });
+  const p2 = PDEFS.find(function(p) { return p.name === p2Name; });
+  if (!p1 || !p2 || p1Name === p2Name) return [];
+
+  function getOrb(JD) {
+    return Math.abs(getAngleBetween(p1.fn(JD), p2.fn(JD)) - targetDeg);
+  }
+
+  const isMoon  = p1Name === "Moon" || p2Name === "Moon";
+  const maxDays = isMoon ? 90 : 730;
+  const maxRes  = isMoon ? 5 : 3;
+  const results = [];
+
+  let orb0 = getOrb(startJD);
+  let orb1 = getOrb(startJD + 1);
+
+  for (let d = 2; d <= maxDays && results.length < maxRes; d++) {
+    const JD   = startJD + d;
+    const orb2 = getOrb(JD);
+
+    // Local minimum: yesterday (orb1) is lower than both neighbours
+    // Only refine if it's already a close approach (< 5 deg)
+    if (orb1 <= orb0 && orb1 <= orb2 && orb1 < 10.0) {
+      // Ternary search to pinpoint exact minimum in [d-2 .. d]
+      let lo = startJD + d - 2, hi = startJD + d;
+      for (let i = 0; i < 50; i++) {
+        const m1 = lo + (hi - lo) / 3;
+        const m2 = hi - (hi - lo) / 3;
+        if (getOrb(m1) < getOrb(m2)) hi = m2; else lo = m1;
+      }
+      const exactJD  = (lo + hi) / 2;
+      const exactOrb = getOrb(exactJD);
+
+      if (exactOrb < 2.5) {
+        const dup = results.some(function(r) { return Math.abs(r.JD - exactJD) < 8; });
+        if (!dup) {
+          results.push({
+            JD: exactJD,
+            orb: exactOrb,
+            label: jdToLabel(exactJD),
+            iso: jdToISO(exactJD),
+            daysFrom: Math.round(exactJD - startJD),
+          });
+        }
+      }
+    }
+
+    orb0 = orb1;
+    orb1 = orb2;
+  }
+  return results;
+}
+
+// ─── Zodiac Wheel ─────────────────────────────────────
+function ZodiacWheel({ planets, size }) {
+  const cx = size / 2, cy = size / 2, R = size / 2 - 22;
+
+  const signDivs = GLYPHS.map(function(glyph, i) {
+    const a1  = (i * 30 - 90) * Math.PI / 180;
+    const am  = ((i * 30 + 15) - 90) * Math.PI / 180;
+    const ri  = R - 22, ro = R + 12;
+    return (
+      <g key={i}>
+        <line
+          x1={cx + ri * Math.cos(a1)} y1={cy + ri * Math.sin(a1)}
+          x2={cx + ro * Math.cos(a1)} y2={cy + ro * Math.sin(a1)}
+          stroke={SCOLS[i]} strokeWidth="0.5" opacity="0.5"
+        />
+        <text
+          x={cx + (R + 2) * Math.cos(am)} y={cy + (R + 2) * Math.sin(am)}
+          textAnchor="middle" dominantBaseline="middle"
+          fill={SCOLS[i]} fontSize="12"
+        >
+          {glyph}
+        </text>
+      </g>
+    );
+  });
+
+  const aspLines = [];
+  for (let i = 0; i < planets.length; i++) {
+    for (let j = i + 1; j < planets.length; j++) {
+      const asp = getAspect(planets[i].raw, planets[j].raw);
+      if (!asp) continue;
+      const r  = R - 70;
+      const a1 = (planets[i].raw - 90) * Math.PI / 180;
+      const a2 = (planets[j].raw - 90) * Math.PI / 180;
+      aspLines.push(
+        <line
+          key={i + "-" + j}
+          x1={cx + r * Math.cos(a1)} y1={cy + r * Math.sin(a1)}
+          x2={cx + r * Math.cos(a2)} y2={cy + r * Math.sin(a2)}
+          stroke={asp.col} strokeWidth="0.8" opacity="0.35"
+        />
+      );
+    }
+  }
+
+  const planetDots = planets.map(function(p) {
+    const rad = (p.raw - 90) * Math.PI / 180;
+    const r   = R - 70;
+    const px  = cx + r * Math.cos(rad);
+    const py  = cy + r * Math.sin(rad);
+    const t1x = cx + (R - 54) * Math.cos(rad);
+    const t1y = cy + (R - 54) * Math.sin(rad);
+    const t2x = cx + (R - 24) * Math.cos(rad);
+    const t2y = cy + (R - 24) * Math.sin(rad);
+    return (
+      <g key={p.name}>
+        <line x1={t1x} y1={t1y} x2={t2x} y2={t2y} stroke={p.col} strokeWidth="1.5" opacity="0.6" />
+        <circle cx={px} cy={py} r={12} fill="#0a1525" stroke={p.col} strokeWidth="1.5" />
+        <text x={px} y={py} textAnchor="middle" dominantBaseline="middle" fill={p.col} fontSize="13">
+          {p.sym}
+        </text>
+      </g>
+    );
+  });
+
+  return (
+    <svg width={size} height={size} style={{ display: "block" }}>
+      <circle cx={cx} cy={cy} r={R + 16} fill="#060e1a" stroke="#1e3a5a" strokeWidth="1" />
+      {signDivs}
+      <circle cx={cx} cy={cy} r={R - 22} fill="none" stroke="#1e3a5a" strokeWidth="1" />
+      <circle cx={cx} cy={cy} r={R - 54} fill="none" stroke="#0e2038" strokeWidth="0.5" />
+      <circle cx={cx} cy={cy} r={R - 86} fill="none" stroke="#0e2038" strokeWidth="0.5" />
+      {[0, 90, 180, 270].map(function(deg) {
+        const rad = (deg - 90) * Math.PI / 180;
+        return (
+          <line
+            key={deg}
+            x1={cx} y1={cy}
+            x2={cx + (R - 22) * Math.cos(rad)} y2={cy + (R - 22) * Math.sin(rad)}
+            stroke="#1a3050" strokeWidth="1" strokeDasharray="2 3"
+          />
+        );
+      })}
+      {aspLines}
+      {planetDots}
+      <circle cx={cx} cy={cy} r={R - 90} fill="#0c1828" stroke="#1a3050" strokeWidth="1" />
+      <text x={cx} y={cy - 4} textAnchor="middle" fill="#2a5070" fontSize="9" fontFamily="monospace">GANN</text>
+      <text x={cx} y={cy + 6} textAnchor="middle" fill="#2a5070" fontSize="9" fontFamily="monospace">WHEEL</text>
+    </svg>
+  );
+}
+
+// ─── Angular Map (S9) ─────────────────────────────────
+function AngularMap({ price, levels }) {
+  const W = 260, cx = 130, cy = 130;
+  const spokes = [0, 45, 90, 135, 180, 225, 270, 315];
+
+  return (
+    <svg width={W} height={W}>
+      <circle cx={cx} cy={cy} r={128} fill="#060e1a" stroke="#1e3a5a" strokeWidth="1" />
+      {[40, 72, 100, 120].map(function(r, i) {
+        return <circle key={i} cx={cx} cy={cy} r={r} fill="none" stroke={i === 0 ? "#1a3050" : "#111e30"} strokeWidth="0.5" />;
+      })}
+      {spokes.map(function(deg) {
+        const rad  = (deg - 90) * Math.PI / 180;
+        const isC  = deg === 0 || deg === 90 || deg === 180 || deg === 270;
+        return (
+          <g key={deg}>
+            <line x1={cx} y1={cy} x2={cx + 125 * Math.cos(rad)} y2={cy + 125 * Math.sin(rad)}
+              stroke={isC ? "#1e4060" : "#0e2030"} strokeWidth={isC ? 1.5 : 0.7} />
+            <text x={cx + 138 * Math.cos(rad)} y={cy + 138 * Math.sin(rad)}
+              textAnchor="middle" dominantBaseline="middle" fill="#2a5080" fontSize="9">
+              {deg}
+            </text>
+          </g>
+        );
+      })}
+      {levels.filter(function(l) { return l.type !== "C"; }).map(function(l, i) {
+        const rad = (l.angle - 90) * Math.PI / 180;
+        const r   = 32 + Math.min(Math.abs(l.n), 4) * 20;
+        return (
+          <g key={i}>
+            <circle cx={cx + r * Math.cos(rad)} cy={cy + r * Math.sin(rad)}
+              r={l.isCardinal ? 5 : 3} fill={l.color} opacity="0.85" />
+            {(l.isCardinal || Math.abs(l.n) <= 2) && (
+              <text x={cx + r * Math.cos(rad)} y={cy + r * Math.sin(rad) - 8}
+                textAnchor="middle" fill={l.color} fontSize="8" fontWeight="bold">
+                {l.level.toLocaleString("en-IN")}
+              </text>
+            )}
+          </g>
+        );
+      })}
+      <circle cx={cx} cy={cy} r={16} fill="#1e3a00" stroke="#fbbf24" strokeWidth="1.5" />
+      <text x={cx} y={cy} textAnchor="middle" dominantBaseline="middle" fill="#fbbf24" fontSize="8" fontWeight="bold">
+        {parseFloat(price || 0).toLocaleString("en-IN")}
+      </text>
+    </svg>
+  );
+}
+
+// ─── Spiral Grid ─────────────────────────────────────
+function SpiralGrid({ price }) {
+  const sz  = 15, ctr = Math.floor(sz / 2);
+  const s9  = useMemo(function() { return getS9Levels(price); }, [price]);
+
+  function isCardLine(r, c) {
+    return r === ctr || c === ctr || Math.abs(r - ctr) === Math.abs(c - ctr);
+  }
+  function getHL(val) {
+    return s9.find(function(l) { return Math.abs(l.level - val) < 0.5; }) || null;
+  }
+
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <div style={{ display: "inline-grid", gridTemplateColumns: "repeat(15, 44px)", gap: 1, background: "#0c1220" }}>
+        {SPIRAL.map(function(row, ri) {
+          return row.map(function(val, ci) {
+            const h    = getHL(val);
+            const isC  = ri === ctr && ci === ctr;
+            const card = isCardLine(ri, ci);
+            let bg    = "#0c1220";
+            let color = "#1e3050";
+            if (isC)               { bg = "#1e3a4a"; color = "#38bdf8"; }
+            else if (h && h.type === "C") { bg = "#2d1f00"; color = h.color; }
+            else if (h && h.type === "R") { bg = "#2d0a0a"; color = h.color; }
+            else if (h && h.type === "S") { bg = "#0a1f0a"; color = h.color; }
+            else if (card)         { bg = "#0e1828"; color = "#1e3a5a"; }
+            return (
+              <div key={ri + "-" + ci} style={{
+                width: 44, height: 34, display: "flex", alignItems: "center", justifyContent: "center",
+                fontSize: 10, fontFamily: "monospace", fontWeight: h ? "bold" : "normal",
+                background: bg, color: color,
+                border: h ? ("1px solid " + h.color + "40") : "none",
+              }}>
+                {val}
+              </div>
+            );
+          });
+        })}
+      </div>
+      <div style={{ marginTop: 8, display: "flex", gap: 16, fontSize: 11, color: "#4a6080" }}>
+        <span><span style={{ color: "#fbbf24" }}>■</span> Near</span>
+        <span><span style={{ color: "#f87171" }}>■</span> Resist</span>
+        <span><span style={{ color: "#4ade80" }}>■</span> Support</span>
+        <span><span style={{ color: "#1e3a5a" }}>■</span> Cardinal</span>
+      </div>
+    </div>
+  );
+}
+
+// ─── Gann Fan ─────────────────────────────────────────
+const FAN_ANGLES = [
+  { name: "1x8", ratio: 8,     col: "#f43f5e" },
+  { name: "1x4", ratio: 4,     col: "#fb923c" },
+  { name: "1x3", ratio: 3,     col: "#facc15" },
+  { name: "1x2", ratio: 2,     col: "#a3e635" },
+  { name: "1x1", ratio: 1,     col: "#34d399" },
+  { name: "2x1", ratio: 0.5,   col: "#22d3ee" },
+  { name: "3x1", ratio: 1 / 3, col: "#60a5fa" },
+  { name: "4x1", ratio: 0.25,  col: "#818cf8" },
+  { name: "8x1", ratio: 0.125, col: "#c084fc" },
+];
+
+function buildFanRows(pp, pd, sc, per, dir) {
+  const base = new Date(pd);
+  const step = Math.max(1, Math.floor(per / 18));
+  const rows = [];
+  for (let t = 0; t <= per; t += step) {
+    const d = new Date(base);
+    d.setDate(d.getDate() + t);
+    const row = {
+      t: t,
+      date: d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
+      isWeekend: d.getDay() === 0 || d.getDay() === 6,
+    };
+    FAN_ANGLES.forEach(function(a) {
+      const move = a.ratio * sc * t;
+      row[a.name] = parseFloat((dir === "up" ? pp + move : pp - move).toFixed(2));
+    });
+    rows.push(row);
+  }
+  return rows;
+}
+
+// ─── Time Cycles ─────────────────────────────────────
+const CYCLE_LIST = [
+  { d: 7,   l: "1 Week",    c: "#38bdf8", n: "Minor"      },
+  { d: 14,  l: "2 Weeks",   c: "#38bdf8", n: "Minor"      },
+  { d: 21,  l: "3 Weeks",   c: "#34d399", n: "Minor"      },
+  { d: 30,  l: "1 Month",   c: "#34d399", n: "Medium"     },
+  { d: 45,  l: "45 Days",   c: "#a3e635", n: "Medium"     },
+  { d: 60,  l: "2 Months",  c: "#a3e635", n: "Medium"     },
+  { d: 90,  l: "Quarter",   c: "#facc15", n: "Major 90"   },
+  { d: 120, l: "4 Months",  c: "#fb923c", n: "Major"      },
+  { d: 144, l: "144 Days",  c: "#fb923c", n: "Key 12sq"   },
+  { d: 180, l: "Half Year", c: "#f87171", n: "Major 180"  },
+  { d: 270, l: "9 Months",  c: "#f87171", n: "Major 270"  },
+  { d: 360, l: "1 Year",    c: "#e879f9", n: "Primary 360"},
+  { d: 720, l: "2 Years",   c: "#e879f9", n: "Primary 720"},
+];
+function buildCycles(start) {
+  const base = new Date(start);
+  return CYCLE_LIST.map(function(c) {
+    const dt = new Date(base);
+    dt.setDate(dt.getDate() + c.d);
+    return {
+      ...c,
+      date: dt.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }),
+      dn:   dt.toLocaleDateString("en-US", { weekday: "short" }),
+      wkd:  dt.getDay() === 0 || dt.getDay() === 6,
+    };
+  });
+}
+
+// ─── Planet Ephemeris Scanner ────────────────────────
+function orbBetween(fn1, fn2, targetDeg, JD) {
+  return Math.abs(getAngleBetween(fn1(JD), fn2(JD)) - targetDeg);
+}
+
+function scanPlanetTransits(targetName, startJD, endJD, sid) {
+  const target = PDEFS.find(function(p) { return p.name === targetName; });
+  if (!target) return [];
+
+  const days   = Math.min(Math.round(endJD - startJD), 185);
+  const events = [];
+  const others = PDEFS.filter(function(p) { return p.name !== targetName; });
+
+  // ── aspects ──
+  others.forEach(function(other) {
+    ASPDEFS.forEach(function(asp) {
+      var orb0 = orbBetween(target.fn, other.fn, asp.deg, startJD);
+      var orb1 = orbBetween(target.fn, other.fn, asp.deg, startJD + 1);
+      for (var dd = 2; dd <= days; dd++) {
+        var JD2  = startJD + dd;
+        var orb2 = orbBetween(target.fn, other.fn, asp.deg, JD2);
+        if (orb1 <= orb0 && orb1 <= orb2 && orb1 < 10) {
+          var lo = startJD + dd - 2, hi = startJD + dd;
+          for (var ii = 0; ii < 50; ii++) {
+            var m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+            if (orbBetween(target.fn, other.fn, asp.deg, m1) < orbBetween(target.fn, other.fn, asp.deg, m2)) hi = m2; else lo = m1;
+          }
+          var exactJD  = (lo + hi) / 2;
+          var exactOrb = orbBetween(target.fn, other.fn, asp.deg, exactJD);
+          if (exactOrb < 2.5) {
+            var dup = events.some(function(e) {
+              return e.subtype === asp.name && e.p2 === other.name && Math.abs(e.JD - exactJD) < 5;
+            });
+            if (!dup) {
+              events.push({
+                JD: exactJD, type: "aspect", subtype: asp.name,
+                p1: targetName, p1sym: target.sym, p1col: target.col,
+                p2: other.name, p2sym: other.sym, p2col: other.col,
+                aspSym: asp.sym, aspCol: asp.col, aspDeg: asp.deg,
+                orbAtExact: exactOrb,
+                date: jdToLabel(exactJD), iso: jdToISO(exactJD),
+                daysFromStart: Math.round(exactJD - startJD),
+              });
+            }
+          }
+        }
+        orb0 = orb1; orb1 = orb2;
+      }
+    });
+  });
+
+  // ── sign ingress ──
+  function getSignIdx(JD) {
+    var lon = sid ? norm(target.fn(JD) - getAyanamsa(JD)) : target.fn(JD);
+    return Math.floor(lon / 30);
+  }
+  var prevSign = getSignIdx(startJD);
+  for (var di = 1; di <= days; di++) {
+    var JDi     = startJD + di;
+    var curSign = getSignIdx(JDi);
+    if (curSign !== prevSign) {
+      var lo2 = startJD + di - 1, hi2 = startJD + di;
+      for (var ii2 = 0; ii2 < 30; ii2++) {
+        var mid2 = (lo2 + hi2) / 2;
+        if (getSignIdx(mid2) === prevSign) lo2 = mid2; else hi2 = mid2;
+      }
+      var exJD    = (lo2 + hi2) / 2;
+      var newSign = getSignIdx(exJD);
+      events.push({
+        JD: exJD, type: "ingress", subtype: "ingress",
+        p1: targetName, p1sym: target.sym, p1col: target.col,
+        sign: SIGNS[newSign], glyph: GLYPHS[newSign], scol: SCOLS[newSign],
+        aspCol: SCOLS[newSign],
+        date: jdToLabel(exJD), iso: jdToISO(exJD),
+        daysFromStart: Math.round(exJD - startJD),
+      });
+      prevSign = newSign;
+    }
+  }
+
+  return events.sort(function(a, b) { return a.JD - b.JD; });
+}
+
+// ─── Aspect Signal Guide Data ─────────────────────────
+const PLANET_ROLE = {
+  Sun:     { nature: "authority",   energy: "medium",  market: "direction"   },
+  Moon:    { nature: "sentiment",   energy: "fast",    market: "emotion"     },
+  Mercury: { nature: "information", energy: "fast",    market: "nervous"     },
+  Venus:   { nature: "pleasure",    energy: "medium",  market: "optimism"    },
+  Mars:    { nature: "aggression",  energy: "high",    market: "volatility"  },
+  Jupiter: { nature: "expansion",   energy: "medium",  market: "growth"      },
+  Saturn:  { nature: "restriction", energy: "slow",    market: "fear"        },
+  Rahu:    { nature: "illusion",    energy: "extreme", market: "speculation" },
+  Ketu:    { nature: "detachment",  energy: "extreme", market: "reversal"    },
+};
+
+const SIGNALS = {
+  "Moon|0|Sun":     { h:"New Moon — Trend Reset",                    sig:"REVERSAL", sc:"#a78bfa", icon:"🌑",
+    analogy:"Engine restarting — old trend dies completely, new cycle births from zero",
+    mkt:"Gap or sharp directional move at open. Swing high/low typically forms within ±2 days. Public sentiment resets. Strongest monthly reversal signal.",
+    trade:"Never carry overnight positions into New Moon. Wait for first candle direction at open — that often sets the tone for the next 14 days.",
+    gann:"This IS the Gann time cycle origin. Mark date and count forward 7, 14, 30, 45, 90, 144, 180 days. All future cycle dates derive from here." },
+
+  "Moon|180|Sun":   { h:"Full Moon — Emotional Peak & Reversal",     sig:"REVERSAL", sc:"#a78bfa", icon:"🌕",
+    analogy:"Pot overflowing — maximum public euphoria or panic, nothing left to drive the trend further",
+    mkt:"Strongest bi-monthly reversal. Volume spikes 1–2 days before. Tops form in bull markets, bottoms in bear markets. Effect lasts 2–3 days.",
+    trade:"Book all profits at resistance near Full Moon. If market is making new highs into Full Moon — sell. If making new lows — buy. Counter-trend.",
+    gann:"180° from New Moon = half Gann cycle. Price often reaches an S9 cardinal level exactly at this date. Cross-check with 90/180-day time cycle." },
+
+  "Moon|0|Mars":    { h:"Chandra-Mangal — Volatile / Conditional Reversal", sig:"VOLATILE", sc:"#f97316", icon:"⚡",
+    analogy:"Angry mob in a market — impulsive and irrational, but mob can suddenly change direction",
+    mkt:"Intraday swings of 150–300 Nifty points common. F&O premiums spike 20–40%. Can be trend reversal if near New/Full Moon or Gann cycle date.",
+    trade:"Avoid naked options. Tight stop-losses mandatory. Sit out unless 2 of 3 confirm: (1) near New/Full Moon (2) price at S9 level (3) Gann cycle date.",
+    gann:"If this falls on a 30/45/90/144/180-day cycle from last major pivot AND price is at S9 cardinal level → treat as HIGH-PROBABILITY TREND REVERSAL." },
+
+  "Moon|0|Saturn":  { h:"Fear Dominates — Bearish / Potential Bottom", sig:"BEARISH",  sc:"#f87171", icon:"🧊",
+    analogy:"Cold hand grips the public pulse — fear freezes buyers, sellers dominate with no resistance",
+    mkt:"Selling pressure, low buying interest. FIIs often sell. Market drifts 0.5–1.5% lower or sharp fall. Can mark a capitulation bottom if oversold.",
+    trade:"Buy puts 1 day before. If market already down 3–5% into this date and oversold on RSI → reversal buy possible. Cover shorts post-conjunction.",
+    gann:"Saturn rules time itself. Note the exact price at conjunction — this level often becomes major S/R for 3–6 months. Map it on S9." },
+
+  "Moon|0|Jupiter": { h:"Optimism Surge — Short Rally",              sig:"BULLISH",  sc:"#4ade80", icon:"🌟",
+    analogy:"Crowd suddenly feels lucky — positive sentiment floods in, buyers return with confidence",
+    mkt:"Short-term rally 1–3 days. Buyers return. Call options near support appreciate 30–50%. Breadth improves. Not a major reversal unless at cycle low.",
+    trade:"Buy calls at open dip. Target 0.5–1% by close or next day. Exit promptly — this is a short cycle signal.",
+    gann:"If this falls at a 30 or 90-day cycle low AND price is at S9 support → strong BUY signal. Price often reaches next S9 resistance in 2–3 days." },
+
+  "Moon|0|Venus":   { h:"Pleasure Rally — Mild Bullish",             sig:"BULLISH",  sc:"#4ade80", icon:"💚",
+    analogy:"Feel-good afternoon — consumers buy, markets celebrate minor wins, no urgency to sell",
+    mkt:"Mild bullish 0.3–0.7%. FMCG, banking, real estate sectors often outperform. Low volatility, smooth session.",
+    trade:"Light call buying near support. Works best when trend is already up. Not a reversal signal — only a continuation nudge.",
+    gann:"Minor cycle confirmation. If price is above 1×1 Gann fan and Moon-Venus falls here, trend is healthy. S9 support holding = accumulate." },
+
+  "Moon|0|Mercury": { h:"Rumour-Driven Nervous Volatility",          sig:"VOLATILE", sc:"#f59e0b", icon:"📡",
+    analogy:"Talkative crowd acts on half-heard news — quick moves that mean nothing by end of day",
+    mkt:"Quick intraday swings on news/data releases. F&O very active. Scalping conditions ideal. No trend significance.",
+    trade:"Scalp only. No positional trades. Watch for news catalyst at market open — first 30-minute direction often fades by noon.",
+    gann:"Mercury = speed of information. This date amplifies news impact. If major data (RBI, earnings) falls here — expect double the usual move." },
+
+  "Moon|0|Rahu":    { h:"Rahu Traps the Mind — Deception & Reversal", sig:"VOLATILE", sc:"#c084fc", icon:"🌀",
+    analogy:"Crowd chasing a mirage — false breakout engineered, retail trapped, then sharp reversal",
+    mkt:"HIGH manipulation risk. False breakout above resistance or below support. Operators active. Retail gets trapped. Sharp reversal follows.",
+    trade:"NEVER chase the first move. Wait till 1:30 PM IST for real direction. If market up 1%+ at 10 AM → look for reversal by 2 PM.",
+    gann:"Rahu creates the most deceptive patterns. If this falls near eclipse season (within 30 days of eclipse) → MAJOR reversal signal. Gann's key." },
+
+  "Moon|0|Ketu":    { h:"Sudden Detachment — Unexpected Reversal",   sig:"REVERSAL", sc:"#86efac", icon:"💫",
+    analogy:"Market loses its memory overnight — wakes up disconnected from recent trend",
+    mkt:"Unexpected gap or overnight trend break. Old trends end abruptly. Often marks capitulation. Quiet then sudden move.",
+    trade:"Close all open overnight positions the day before. Expect the unexpected. Gap-up in downtrend or gap-down in uptrend.",
+    gann:"Ketu = past karma completing. Often coincides with 144 or 180-day cycle completions. Check S9 for confluence. Strong reversal signal." },
+
+  "Mars|0|Jupiter": { h:"Power Meets Expansion — Strong Bull Surge", sig:"BULLISH",  sc:"#4ade80", icon:"🚀",
+    analogy:"Rocket with full fuel tank — aggressive institutional buying, momentum sustains for days",
+    mkt:"Strong bullish move lasting 3–7 days. Breakouts hold and extend. FII buying typically noted. Broad market participation. One of the best bull signals.",
+    trade:"Buy on any morning dip. Hold for 3–5 days. Target next S9 cardinal resistance. This signal has historically produced 2–4% moves on Nifty.",
+    gann:"One of Gann's TOP 3 bullish aspects. Mark this date as new bull cycle origin. All future cycle dates from here are potential extension targets." },
+
+  "Mars|0|Saturn":  { h:"Yama Yoga — Energy Blocked, Bearish Warning", sig:"BEARISH",  sc:"#f87171", icon:"⚔️",
+    analogy:"Accelerator and brake pressed together — market strains, then structural breakdown",
+    mkt:"Sharp falls of 1–3% possible over 3–5 days. Panic selling. Market structure damage lasting weeks. One of the most reliable bearish signals.",
+    trade:"Buy puts 2–3 days before exact date. Sell calls. Target 1–2% fall. Cover shorts 2 days after conjunction as volatility subsides.",
+    gann:"Mars-Saturn = Gann's primary intermediate BEARISH signal. Historically marks 3–6 month tops. Last one April 2026. Next 2028. Map on S9 immediately." },
+
+  "Mars|0|Rahu":    { h:"Angarak Yoga — Black Swan Zone",            sig:"VOLATILE", sc:"#f97316", icon:"💥",
+    analogy:"Lit bomb in a crowded market — sudden crash or extreme spike, no warning",
+    mkt:"Circuit breaker risk. 2–5% gap moves possible. Both buy and sell circuits can trigger. Extremely dangerous for option sellers.",
+    trade:"Hedge ALL positions 3 days before. Reduce size by 70%. Buy Nifty straddle. Do NOT sell options naked on this day under any circumstances.",
+    gann:"Most feared aspect in financial astrology. When aligned with a Gann cycle date (90/144/180 days from pivot) → MAJOR market event. Be warned." },
+
+  "Mars|0|Sun":     { h:"Mars Cazimi — Peak Energy, Acceleration",   sig:"VOLATILE", sc:"#f59e0b", icon:"🔥",
+    analogy:"Iron forged in the sun's core — peak aggression that accelerates the existing trend violently",
+    mkt:"Sharp directional acceleration of current trend. Continuation move, not reversal. Volume spike. Options premium explodes in trend direction.",
+    trade:"Trade ONLY with the existing trend. Buy calls in uptrend / puts in downtrend. Tight stop below/above previous day's low/high.",
+    gann:"Sun-Mars = energy peak. Watch for exhaustion gap within 48 hours. Price often reaches an S9 resistance/support and stalls." },
+
+  "Mars|0|Venus":   { h:"Passion vs Reason — Speculative Frenzy",    sig:"VOLATILE", sc:"#f59e0b", icon:"💫",
+    analogy:"Impulsive buyer meets temptation — speculative money chases momentum stocks recklessly",
+    mkt:"Mid-cap and small-cap frenzy. Quick 3–5% moves in individual stocks. Nifty relatively stable but sectoral rotation sharp.",
+    trade:"Avoid illiquid stocks. Stick to Nifty 50 and Bank Nifty. Quick scalps only. Do not hold overnight.",
+    gann:"Short cycle. Note price at conjunction for S9 mapping. Often marks intermediate top in small-cap rally." },
+
+  "Mars|0|Mercury": { h:"Aggressive News-Driven Moves",              sig:"VOLATILE", sc:"#f59e0b", icon:"📡",
+    analogy:"Soldier with a megaphone in a marketplace — aggressive reaction to any news catalyst",
+    mkt:"Sharp intraday moves on corporate results, global news, or policy triggers. Fast money very active. Direction changes quickly.",
+    trade:"Trade only on confirmed breakout with volume. No anticipation. First-hour move often sets direction for the day.",
+    gann:"Mercury speeds up Mars timing. Quick resolution within 1–2 days. Check if news event is due this day — double the usual impact." },
+
+  "Mars|0|Ketu":    { h:"Explosive Detachment — Sudden Crash Risk",  sig:"BEARISH",  sc:"#f87171", icon:"💀",
+    analogy:"Soldier abandons post suddenly — market loses its support unexpectedly",
+    mkt:"Sudden sharp fall possible. Support levels break without warning. High crash risk especially if market already in downtrend.",
+    trade:"Reduce long exposure significantly. Tight stops on all positions. Buy OTM puts as cheap insurance.",
+    gann:"Ketu accelerates Mars destructive energy. If on a 90/144-day cycle from a top → likely trend reversal downward. Check S9 support levels." },
+
+  "Jupiter|0|Saturn":{ h:"Great Conjunction — Generational Shift",   sig:"REVERSAL", sc:"#a78bfa", icon:"⚖️",
+    analogy:"Two tectonic plates shifting — the economic order of the last 20 years ends, new era begins",
+    mkt:"Multi-year trend change. Bull or bear market cycle begins. Only every 20 years. Last December 2020 — marked COVID recovery bull run.",
+    trade:"Long-term portfolio repositioning. Buy index funds at market lows after this conjunction. 20-year investment horizon.",
+    gann:"Gann's most important aspect. Marks generational market turns. The 2020 conjunction marked one of history's best buying opportunities." },
+
+  "Jupiter|0|Sun":  { h:"Cazimi Jupiter — Annual Wealth Pulse",      sig:"BULLISH",  sc:"#4ade80", icon:"☀️",
+    analogy:"King personally blesses the merchant — wealth, confidence, and market expansion",
+    mkt:"Strong multi-day bullish move 3–7 days. Banking, infrastructure, and growth sectors outperform significantly.",
+    trade:"Buy calls on morning dip. Hold 3–5 days. Works best when Sun is in own/exalted sign. Strong risk-reward.",
+    gann:"Annual bull trigger. If falls near a 90 or 180-day cycle low → major buying opportunity. Cross-check with S9 support level." },
+
+  "Jupiter|0|Moon": { h:"Guru-Chandra — Mass Optimism Peak",         sig:"BULLISH",  sc:"#4ade80", icon:"🌟",
+    analogy:"Wise teacher addresses the nation — collective confidence rises, public buys fearlessly",
+    mkt:"Short to medium-term bullish 3–5 days. Retail participation increases. Broad market rally.",
+    trade:"Buy index on dip. This is one of the better entry signals. Works especially well near monthly cycle lows.",
+    gann:"If this falls on a 30-day cycle from a major low — strong accumulation signal. Price targets next S9 resistance." },
+
+  "Jupiter|0|Rahu": { h:"Guru Chandal — False Hope Trap",            sig:"VOLATILE", sc:"#c084fc", icon:"🎭",
+    analogy:"Wise man seduced by illusion — market rally looks real but is a sophisticated trap",
+    mkt:"Short spike rally followed by sharp reversal. Most dangerous trap signal. Retail lured in, then sold to aggressively.",
+    trade:"Do NOT buy the initial rally. Wait 1–2 days for direction to confirm. If holding longs, book partial profits into this date.",
+    gann:"One of the most deceptive aspects. Counter-trend entries extremely risky. Often precedes a 10–15% correction within 30 days." },
+
+  "Jupiter|0|Venus": { h:"Lakshmi Yoga — Powerful Bull Signal",      sig:"BULLISH",  sc:"#4ade80", icon:"💰",
+    analogy:"Fortune goddess meets abundance — money flows freely, investors feel confident and generous",
+    mkt:"Strong bullish 3–7 days. FMCG, banking, luxury, and real estate sectors rally together. Broad participation. One of best bull signals.",
+    trade:"Buy calls confidently at support. This aspect has historically produced some of the cleanest trending days. Trail stop below 1×1 fan.",
+    gann:"Venus-Jupiter = most reliable short-cycle bullish aspect. If on a 45 or 90-day cycle from a low → high-conviction buy." },
+
+  "Saturn|0|Rahu":  { h:"Shani-Rahu Yoga — Systemic Crisis Signal",  sig:"BEARISH",  sc:"#f87171", icon:"💀",
+    analogy:"Debt collector meets the fraudster — past deceptions surface, systemic fear grips markets",
+    mkt:"Medium to long-term bearish. Credit events, regulatory shocks, policy surprises possible. Not just a day — can affect weeks.",
+    trade:"Long-term puts on indices. Reduce exposure to highly leveraged and small-cap stocks. Cash is king around this date.",
+    gann:"Historical correlation with recessions, banking crises, and market crashes. Check if this falls near a 180 or 360-day cycle." },
+
+  "Saturn|0|Moon":  { h:"Fear Grips Public Sentiment",               sig:"BEARISH",  sc:"#f87171", icon:"🧊",
+    analogy:"Tax collector visits the marketplace — everyone tightens their purse, joy evaporates",
+    mkt:"Selling pressure, FII outflows. Market makes lower lows or fails at resistance. Sentiment turns cautious for 2–3 days.",
+    trade:"Buy puts at resistance. Short on rallies. Cover after 2 days as the effect fades.",
+    gann:"Saturn-Moon = monthly Gann bearish marker. Strongest when Saturn is in Capricorn/Aquarius. Note price for S9 mapping." },
+
+  "Sun|0|Saturn":   { h:"Authority Meets Restriction — Bearish",     sig:"BEARISH",  sc:"#f87171", icon:"🪨",
+    analogy:"King confronted by tax collector — optimism suppressed, investors face harsh reality",
+    mkt:"Selling pressure. Market leaders (banks, IT) underperform. Sideways to negative for 2–3 days. Annual recurring pattern.",
+    trade:"Reduce exposure day before. Defensive sectors (pharma, FMCG) relatively outperform. Buy back after conjunction passes.",
+    gann:"Annual cycle marker — occurs once a year when Sun reaches Saturn's longitude. Record price this day every year to track Saturn S9 levels." },
+
+  "Sun|0|Jupiter":  { h:"Sun Meets Jupiter — Annual Bull Trigger",   sig:"BULLISH",  sc:"#4ade80", icon:"☀️",
+    analogy:"King blesses the merchant — annual prosperity pulse, confidence returns to markets",
+    mkt:"Multi-day bullish move, often 1.5–3%. Banking and growth sectors lead. One of the most reliable annual buy signals.",
+    trade:"Buy at morning dip. Hold 3–5 days. If combined with S9 support — strong signal. Works best in Sagittarius or Pisces.",
+    gann:"Annual bull trigger aligned with Jupiter's longitude. Cross-check with 90/180-day cycle from last major low for maximum conviction." },
+
+  "Sun|0|Rahu":     { h:"Grahan Yoga — Eclipse-Level Shock",         sig:"REVERSAL", sc:"#a78bfa", icon:"🌑",
+    analogy:"King's power eclipsed — major disruption to the established order, shock reversal",
+    mkt:"Near actual eclipses: 3–5% moves in 2–3 days. False moves before the eclipse, real move after. Trend reversal of 2–8 weeks possible.",
+    trade:"Reduce position size to 30% of normal. If near actual solar eclipse date → hedge with far OTM puts immediately.",
+    gann:"Eclipse dates are Gann's most critical time cycle markers. He said: time the eclipse, find the S9 level, that's your trade." },
+
+  "Sun|0|Mars":     { h:"Mars Cazimi — Trend Acceleration",          sig:"VOLATILE", sc:"#f59e0b", icon:"🔥",
+    analogy:"Two warriors combining forces — whatever trend is in place accelerates dramatically",
+    mkt:"Strong directional move in existing trend direction. Not a reversal. Volume surge. Breakout from consolidation common.",
+    trade:"Trade only with the trend. No counter-trend. Tight stop below previous support.",
+    gann:"Energy peak of the year for Mars. Note S9 level at this price — often tested again in 90 days." },
+
+  "Venus|0|Jupiter":{ h:"Lakshmi-Guru Yoga — Strong Bull",           sig:"BULLISH",  sc:"#4ade80", icon:"💰",
+    analogy:"Fortune meets wisdom — the most harmonious financial combination, money flows with intelligence",
+    mkt:"Strong bullish 3–7 days. Broad participation — FMCG, banking, luxury, all rally together. Clean trending session.",
+    trade:"Strong buy signal. Buy calls at support. Trail stops. This aspect historically has one of the highest win rates in financial astrology.",
+    gann:"Most reliably bullish short-cycle aspect. If on a 45/90-day cycle low with S9 support → highest-conviction long entry." },
+
+  "Venus|0|Saturn": { h:"Pleasure Blocked — Mild Bearish",           sig:"BEARISH",  sc:"#f87171", icon:"❄️",
+    analogy:"Party stopped by the landlord — consumer sentiment drops, defensive mood replaces optimism",
+    mkt:"Consumer sectors underperform. Mild selling 0.3–0.8%. Not a crash signal but a dampener. Banking slightly negative.",
+    trade:"Shift to defensive sectors. Avoid FMCG and consumer calls. Mild signal — don't over-position.",
+    gann:"Minor bearish. Watch price vs 2×1 fan line from last top. If price at 2×1 resistance → confirm short." },
+
+  "Venus|0|Mars":   { h:"Passion Meets Beauty — Speculative",        sig:"VOLATILE", sc:"#f59e0b", icon:"💫",
+    analogy:"Impulsive buyer in a luxury shop — quick speculative bets, no patience for fundamentals",
+    mkt:"Mid-cap speculation. Quick momentum moves. Individual stocks can move 3–8% intraday. Index relatively stable.",
+    trade:"Quick scalps in momentum names only. No overnight. Stick to liquid stocks.",
+    gann:"Short cycle — note which stocks make new highs on this day. They often become the next leg leaders." },
+
+  "Venus|0|Rahu":   { h:"Maya Yoga — Seductive Trap",                sig:"VOLATILE", sc:"#c084fc", icon:"🎭",
+    analogy:"Beautiful mirage in the desert — tempting rally that leads traders into a trap",
+    mkt:"False breakout or short squeeze. Rally looks real but reverses sharply. IPO/momentum stocks most affected.",
+    trade:"Do not chase breakouts on this day. Book profits into strength. Wait for pullback confirmation before re-entering.",
+    gann:"Venus-Rahu creates illusions about wealth. Often marks intermediate tops in retail-driven rallies." },
+
+  "Moon|90|Saturn": { h:"Square — Emotional vs Fear Tension",         sig:"BEARISH",  sc:"#f87171", icon:"🔲",
+    analogy:"Public wants to buy but Saturn says no — frustrated bulls distribute to patient bears",
+    mkt:"Market tries to rally but gets sold into. Distribution pattern. Closes near lows despite intraday bounces.",
+    trade:"Sell into any morning strength. Calls decay rapidly. Puts are the play.",
+    gann:"90° = quarter Gann cycle. Often produces 1–2 day sharp move. Check if 30/90 days from a high." },
+
+  "Moon|90|Mars":   { h:"Square — Impulsive Frustration",            sig:"VOLATILE", sc:"#f97316", icon:"🔲",
+    analogy:"Angry crowd blocked by a wall — frustration leads to erratic unpredictable moves",
+    mkt:"Choppy whipsaw session. Both buyers and sellers active but no sustained trend. Best day to stay flat.",
+    trade:"Avoid. Worst risk-reward of all aspects. Whipsaw destroys both call and put buyers.",
+    gann:"Watch 1×1 fan — price at 45° angle is the key decision point. Break above/below determines next 5–7 days." },
+
+  "Moon|90|Jupiter":{ h:"Square — Optimism vs Reality",              sig:"VOLATILE", sc:"#f59e0b", icon:"🔲",
+    analogy:"Optimistic crowd meets a locked gate — want to go higher but fundamentals resist",
+    mkt:"Market tries to rally on sentiment but faces selling at resistance. Intraday reversal common.",
+    trade:"Sell resistance, buy support. Range-bound day. Avoid positional trades.",
+    gann:"If price hits S9 resistance exactly on this date → strong SHORT signal with 90-day timing confirmation." },
+
+  "Mars|90|Saturn": { h:"Square — Maximum Conflict, Intermediate Top", sig:"BEARISH",  sc:"#f87171", icon:"🔲",
+    analogy:"Fighter in chains — raw energy desperately trying to break free but increasingly losing",
+    mkt:"Sharp selling with high volatility. Often marks an intermediate top. Damage to market structure lasts days to weeks.",
+    trade:"Put spreads. Reduce or exit all longs. Strong signal — don't fade this. Sep 1, 2026 Mars sq Saturn is next occurrence.",
+    gann:"Mars square Saturn = Gann's primary intermediate bearish timing signal. Historically preceded corrections of 5–15%." },
+
+  "Mars|90|Jupiter":{ h:"Square — Growth vs Aggression Conflict",    sig:"VOLATILE", sc:"#f59e0b", icon:"🔲",
+    analogy:"Ambitious soldier and wise general disagree — power struggle leads to market indecision",
+    mkt:"Volatile but not clearly directional. Sector rotation sharp. Defensives vs growth conflict visible.",
+    trade:"Reduce exposure. If forced to trade, stick to index only. No small-caps.",
+    gann:"Tension between bull (Jupiter) and bear (Mars) cycles. Direction decided within 2–3 days. Wait for breakout." },
+
+  "Mars|120|Jupiter":{ h:"Trine — Smooth Powerful Bull Flow",         sig:"BULLISH",  sc:"#4ade80", icon:"△",
+    analogy:"River flowing powerfully to the sea — natural momentum, clean trending, no resistance",
+    mkt:"Steady bullish 2–5 days. Controlled institutional buying. Low intraday volatility with clear direction upward.",
+    trade:"Buy at support, trail stop below 1×1 fan. Let profits run. Lowest-stress bullish trade of the year.",
+    gann:"Trine = harmonious 120° cycle. Often mid-trend continuation. S9 target = next cardinal level above current price." },
+
+  "Moon|120|Jupiter":{ h:"Trine — Effortless Optimism",              sig:"BULLISH",  sc:"#4ade80", icon:"△",
+    analogy:"Happy crowd in a bull market — buying feels easy, no fear, momentum sustains itself",
+    mkt:"1–2 day smooth bullish. Easy session. Low intraday reversals. Good for positional call holders.",
+    trade:"Hold longs. Don't over-think. Let profits compound. Exit only at S9 resistance.",
+    gann:"Minor positive cycle. Confirms trend is healthy. If S9 support held — add to positions here." },
+
+  "Moon|120|Saturn":{ h:"Trine — Disciplined Stability",             sig:"NEUTRAL",  sc:"#60a5fa", icon:"△",
+    analogy:"Calm disciplined crowd — fear has been processed, market finds steady ground",
+    mkt:"Market stabilises after a fall. Sideways to slightly up. Not a rally signal — a consolidation signal.",
+    trade:"Good for covered calls. No naked puts or calls. Range trade the day.",
+    gann:"Saturn trine Moon = structural support finding. Often a base-building day before the next move." },
+
+  "Moon|60|Saturn": { h:"Sextile — Cautious Opportunity",            sig:"NEUTRAL",  sc:"#60a5fa", icon:"⚹",
+    analogy:"Disciplined investor spots value quietly — careful optimism, controlled accumulation",
+    mkt:"Mild support. Market stabilises after a fall. Sideways to slight up 0.2–0.5%. Not exciting but reliable.",
+    trade:"Small call position at support. Light hand. Exit same day or next morning.",
+    gann:"Minor positive. Sextile = 60° = 1/6 of circle. Confirm with price above 1×1 fan before acting." },
+
+  "Moon|60|Mars":   { h:"Sextile — Controlled Energy",               sig:"BULLISH",  sc:"#4ade80", icon:"⚹",
+    analogy:"Disciplined athlete warming up — energy building steadily without recklessness",
+    mkt:"Mild positive 0.3–0.7%. Clean directional move without excessive volatility. Good intraday conditions.",
+    trade:"Buy at morning dip. Target 0.5% by close. Works best when trend is already up.",
+    gann:"60° = minor bull trigger. Strongest when near S9 support AND trend is up on 1×1 fan." },
+
+  "Mars|60|Jupiter": { h:"Sextile — Building Momentum",              sig:"BULLISH",  sc:"#4ade80", icon:"⚹",
+    analogy:"Engine warming up before the race — controlled building of bullish energy",
+    mkt:"Steady buying. Positive but not explosive. 0.5–1% move. Good for accumulation of quality stocks.",
+    trade:"Buy on dip. 2–3 day hold. Works well for positional call buyers.",
+    gann:"60° = minor bull cycle. If near a 45-day cycle from a low → early entry into next bull leg." },
+
+  "Jupiter|120|Saturn":{ h:"Trine — Balanced Growth Cycle",          sig:"BULLISH",  sc:"#4ade80", icon:"△",
+    analogy:"Builder and banker in harmony — growth is sustainable, expansion without excess",
+    mkt:"Multi-week bullish trend. Market structure improving. Institutional accumulation. Quality over speculation.",
+    trade:"Buy index on any 1–2% correction. Hold weeks not days. This is a medium-term signal.",
+    gann:"Jupiter trine Saturn = Gann's medium-term bull indicator. Often mid-point of a larger bull cycle." },
+
+  "Saturn|0|Jupiter":{ h:"Great Conjunction — Generational Reset",   sig:"REVERSAL", sc:"#a78bfa", icon:"⚖️",
+    analogy:"Economic tectonic plates shifting — 20-year cycle ending, new era beginning",
+    mkt:"Multi-year trend change. Bull or bear market cycle initiates. Dec 2020 conjunction started the post-COVID bull run.",
+    trade:"Long-term portfolio repositioning. Buy quality index funds at market lows after this date.",
+    gann:"Gann's most important long cycle. Next Jupiter-Saturn conjunction: 2040. Current cycle runs till then." },
+};
+
+function getSignal(p1, asp, p2) {
+  const key1 = p1 + "|" + asp + "|" + p2;
+  const key2 = p2 + "|" + asp + "|" + p1;
+  if (SIGNALS[key1]) return SIGNALS[key1];
+  if (SIGNALS[key2]) return SIGNALS[key2];
+  // Generic fallback
+  const r1 = PLANET_ROLE[p1] || {}, r2 = PLANET_ROLE[p2] || {};
+  const malefics = ["Mars","Saturn","Rahu","Ketu"];
+  const m1 = malefics.includes(p1), m2 = malefics.includes(p2);
+  const aspNames = { 0:"Conjunction", 60:"Sextile", 90:"Square", 120:"Trine", 150:"Quincunx", 180:"Opposition" };
+  const aspName = aspNames[asp] || asp + "°";
+  if (asp === 0) {
+    if (m1 && m2) return { h: p1 + " meets " + p2 + " — Bearish Pressure", sig:"BEARISH", sc:"#f87171", icon:"⚠️", analogy:"Two malefics unite — restriction, fear, and volatility", mkt:"Selling pressure likely. Avoid leveraged longs.", trade:"Reduce exposure. Defensive stance.", gann:"Mark date as potential cycle top." };
+    if (!m1 && !m2) return { h: p1 + " meets " + p2 + " — Positive Pulse", sig:"BULLISH", sc:"#4ade80", icon:"✨", analogy:"Two benefics combine — optimism and opportunity", mkt:"Mild to moderate bullish. Positive sentiment.", trade:"Buy dips. Light call positions.", gann:"Potential cycle low or continuation." };
+    return { h: p1 + " " + aspName + " " + p2 + " — Mixed Signal", sig:"VOLATILE", sc:"#f59e0b", icon:"⚡", analogy:"Opposites meeting — energy can go either way", mkt:"Volatile session. Wait for direction.", trade:"No bias. Trade breakout only.", gann:"Watch price vs 1×1 fan from last pivot." };
+  }
+  if (asp === 90)  return { h: p1 + " □ " + p2 + " — Tension", sig:"VOLATILE", sc:"#f97316", icon:"🔲", analogy:"Friction creates sparks — sharp move but unclear direction", mkt:"Volatile. Sell-off or short cover rally possible.", trade:"Reduce size. Tight stops.", gann:"90° = quarter cycle. Often short-term reversal." };
+  if (asp === 120) return { h: p1 + " △ " + p2 + " — Flow",    sig:"BULLISH",  sc:"#4ade80", icon:"△",  analogy:"Energy in harmony — natural momentum, smooth trading", mkt:"Mild positive. Controlled buying.", trade:"Hold longs. Trail stops.", gann:"Trine = supportive cycle. Trend continuation likely." };
+  if (asp === 180) return { h: p1 + " ☍ " + p2 + " — Peak",    sig:"REVERSAL", sc:"#a78bfa", icon:"🔴", analogy:"Full stretch — maximum tension, reversal zone", mkt:"Reversal likely within ±2 days. High volume.", trade:"Book profits. Watch for exhaustion candle.", gann:"180° = half cycle. Classic Gann reversal zone." };
+  return { h: p1 + " " + aspName + " " + p2, sig:"NEUTRAL", sc:"#60a5fa", icon:"⚹", analogy:"Minor planetary alignment — subtle market influence", mkt:"Watch but don't over-trade this signal.", trade:"Light positions only.", gann:"Minor cycle. Confirm with price + S9 level." };
+}
+
+// ─── Mars Transit Data ────────────────────────────────
+const MARS_IN_SIGNS = {
+  Aries:       { strength:"OWN SIGN", stars:"⭐⭐⭐",   tendency:"BULLISH",           tc:"#4ade80", icon:"♈🔥",
+    analogy:"Warrior in home territory — aggressive, powerful, unstoppable buying",
+    mkt:"High volatility with strong bullish bias. Breakouts sustain and extend. Mid/small-cap outperform. FII buying active. Nifty can move 5–10% in a single transit.",
+    sectors:"Defence, metals, real estate, auto, construction",
+    trade:"Buy breakouts aggressively. Trend-following works best. Trail stops below 1×1 Gann fan. Exit as Mars approaches last 5 days in sign.",
+    gann:"Strongest Mars transit for bulls. Mark entry date as new Gann cycle origin. Count 30, 45, 90, 144 days forward from entry for key reversal dates within the transit." },
+
+  Taurus:      { strength:"NEUTRAL",  stars:"⭐⭐",     tendency:"STEADY BULLISH",    tc:"#a3e635", icon:"♉🌿",
+    analogy:"Warrior in a garden — patient accumulation, steady gains, nothing flashy",
+    mkt:"Steady bullish with low intraday volatility. Banking and FMCG lead. Trends are stubborn and hard to reverse. Good for positional traders.",
+    sectors:"Banking, FMCG, real estate, commodities, gold",
+    trade:"Accumulate quality large-caps systematically. Reduce leverage — low volatility = options decay fast. Buy and hold outperforms trading.",
+    gann:"Taurus slows Mars down. Price above 1×1 fan = healthy uptrend. Below 1×1 = warning. Check if transit coincides with 90/180-day Gann cycle." },
+
+  Gemini:      { strength:"NEUTRAL",  stars:"⭐⭐",     tendency:"VOLATILE / MIXED",  tc:"#f59e0b", icon:"♊⚡",
+    analogy:"Warrior distracted by two paths — quick sector rotations, no sustained direction",
+    mkt:"Quick intraday rotations between sectors. No clear sustained trend. IT and communication stocks active. Index flat but individual stocks volatile.",
+    sectors:"IT, telecom, media, e-commerce, trading companies",
+    trade:"Intraday and scalping only. Avoid positional trades. Rotate sectors quickly. Option selling (strangles) can work in low-volatility periods.",
+    gann:"Gemini = dual-signal period. Price tests both support and resistance within the same week. Watch for S9 level as the deciding factor for direction." },
+
+  Cancer:      { strength:"DEBILITATED", stars:"⚠️",   tendency:"BEARISH",           tc:"#f87171", icon:"♋📉",
+    analogy:"Warrior lost at sea — energy without direction, emotional and confused market",
+    mkt:"Most bearish Mars transit. Emotional selling, frequent gap-downs, real estate and consumer stocks weak. Market loses structural integrity. Corrections of 8–15% have historically occurred.",
+    sectors:"Defensive (pharma, IT exports) relatively safer. Avoid banking, real estate, consumer.",
+    trade:"Reduce equity exposure 40–50%. Buy puts at any resistance. Cash is king. If forced to hold, only Nifty 50 quality names.",
+    gann:"Mars debilitated = weakest Mars period. Price often breaks below 2×1 Gann fan. Watch 144/180-day cycle dates for the bottom within this transit." },
+
+  Leo:         { strength:"NEUTRAL",  stars:"⭐⭐",     tendency:"BULLISH",           tc:"#f97316", icon:"♌👑",
+    analogy:"Warrior seeking glory — pride-driven speculation, premium stocks favoured",
+    mkt:"Bullish with speculative flavour. Premium large-caps and index leaders outperform. Retail investor confidence high. Mid-caps also participate.",
+    sectors:"Auto, luxury goods, FMCG premium, banking leaders, entertainment",
+    trade:"Buy Nifty index calls. Momentum strategy works. Hold till last week of transit then book profits before Mars enters Virgo.",
+    gann:"Leo energises mid-cycle bulls. If entry into Leo falls near a 90-day Gann cycle from a low → strong rally. Map price at entry to S9 level." },
+
+  Virgo:       { strength:"NEUTRAL",  stars:"⭐⭐",     tendency:"CORRECTION THEN RECOVERY", tc:"#84cc16", icon:"♍🔍",
+    analogy:"Warrior analysing the battlefield — critical phase, separating quality from junk",
+    mkt:"Correction first 2–3 weeks (3–5% fall) then recovery. Pharma, healthcare, quality large-caps outperform. Speculative stocks get crushed. Market becomes selective.",
+    sectors:"Pharma, healthcare, IT services, FMCG staples, diagnostic companies",
+    trade:"Book profits in first week. Buy quality names at dip in second half. Avoid speculative small-caps entirely during this transit.",
+    gann:"Virgo = mid-cycle correction zone. Price tests 1×1 fan support — hold above = buy. Break below = sell aggressively. Watch 45-day cycle for bottom." },
+
+  Libra:       { strength:"NEUTRAL",  stars:"⭐",       tendency:"SIDEWAYS / INDECISIVE", tc:"#fb923c", icon:"♎⚖️",
+    analogy:"Warrior weighing two swords — perfectly balanced forces, neither bulls nor bears win",
+    mkt:"Sideways consolidation, low volatility. Market waits for a catalyst. Equal buying and selling. Index goes nowhere but individual stocks volatile.",
+    sectors:"All sectors relatively flat. Trading stocks over index positions.",
+    trade:"Sell volatility — option selling strategies (strangles, iron condors). Range-bound trading. Preserve capital and wait for next transit direction.",
+    gann:"Libra = equilibrium period. Price forms rectangle/channel pattern. Breakout direction from this pattern = next 3–6 month trend. Watch with patience." },
+
+  Scorpio:     { strength:"OWN SIGN", stars:"⭐⭐⭐",   tendency:"POWERFUL / VOLATILE", tc:"#a78bfa", icon:"♏💀",
+    analogy:"Warrior in deep waters — powerful transformation, sudden reversals, nothing is as it seems",
+    mkt:"High volatility with powerful moves both ways. Scandals or major revelations affect markets. Energy, mining sector very active. Big moves when direction is confirmed.",
+    sectors:"Oil & gas, mining, chemicals, pharma (R&D), PSU banks",
+    trade:"Use straddles in first 2 weeks. Direction often becomes clear in second half. When confirmed — go aggressively with trend. Strong reward if patient.",
+    gann:"Scorpio = second strongest Mars period. Often marks a major Gann cycle start or end. Count 180 days forward from entry for next major turning point." },
+
+  Sagittarius: { strength:"NEUTRAL",  stars:"⭐⭐",     tendency:"BULLISH",           tc:"#7c3aed", icon:"♐🎯",
+    analogy:"Warrior on an international quest — optimistic, expansive, risk-taking",
+    mkt:"Moderate bullish with global influence. International markets and news drive Indian markets more than usual. Infrastructure and global-facing companies lead.",
+    sectors:"Infrastructure, aviation, education, global IT companies, commodities",
+    trade:"Buy on dips. Medium-term holds work. Track global macro — if US/global markets bullish this transit is amplified.",
+    gann:"Sagittarius expands Mars energy outward. If Jupiter simultaneously in friendly sign → powerful double signal. Watch S9 at 120° from Aries S9 level." },
+
+  Capricorn:   { strength:"EXALTED",  stars:"⭐⭐⭐⭐", tendency:"STRONGLY BULLISH",  tc:"#60a5fa", icon:"♑🏔️",
+    analogy:"Warrior at the mountain peak — maximum achievement, disciplined power, controlled unstoppable rally",
+    mkt:"Strongest sustained bull run of the entire Mars cycle. Infrastructure, banking, and construction lead. Nifty makes new highs. Very low volatility steady up-trend.",
+    sectors:"Infrastructure, banking, metals, construction, capital goods, PSU stocks",
+    trade:"Maximum long exposure justified. Buy index on any dip. Buy sector leaders. Hold for full transit. Best single Mars transit for long-term investors.",
+    gann:"Mars exalted = Gann's most reliable bull period. Align with Jupiter in friendly sign = multi-month unstoppable rally. Map entry price on S9 cardinal level." },
+
+  Aquarius:    { strength:"NEUTRAL",  stars:"⭐⭐",     tendency:"TECH-DRIVEN / VOLATILE", tc:"#38bdf8", icon:"♒💡",
+    analogy:"Warrior with advanced technology — unpredictable innovation-driven moves, new sectors emerge",
+    mkt:"IT, fintech, and new-age stocks lead. Traditional sectors lag significantly. Market moves on innovation and tech news. Surprise gap moves common.",
+    sectors:"IT, fintech, EV, renewable energy, new-age tech companies",
+    trade:"Rotate aggressively into tech and innovation stocks. Avoid traditional sectors. Expect surprise gap moves — keep stop-losses wider than usual.",
+    gann:"Aquarius = unexpected Gann patterns. Price breaks historical support/resistance creating entirely new trading ranges. Old S9 levels may not hold." },
+
+  Pisces:      { strength:"NEUTRAL",  stars:"⭐",       tendency:"CONFUSED / MIXED",  tc:"#e879f9", icon:"♓🌊",
+    analogy:"Warrior lost in fog — unclear direction, constant reversals, no firm footing",
+    mkt:"Confused mixed signals. Oil/gas and pharma show some activity. Frequent 2–3 day trend reversals. Market sentiment unclear. End of Mars cycle exhaustion.",
+    sectors:"Oil & gas, pharma, chemicals. Avoid banking and real estate.",
+    trade:"Reduce position sizes to minimum. Intraday only. Do not hold overnight. Preserve capital — prepare fresh capital for when Mars enters Aries.",
+    gann:"Pisces = end of entire Mars Gann cycle. Old trends complete. New Gann count begins when Mars enters Aries. Watch for S9 bottom pattern forming." },
+};
+
+function computeMarsTransits(fromJD, count) {
+  const results = [];
+  var prevSign = Math.floor(geoLonFromHelio("Mars", fromJD) / 30);
+  for (var d = 1; d <= 900 && results.length < count; d++) {
+    var JD2   = fromJD + d;
+    var sign2 = Math.floor(geoLonFromHelio("Mars", JD2) / 30);
+    if (sign2 !== prevSign) {
+      var lo = JD2 - 1, hi = JD2;
+      for (var i = 0; i < 30; i++) {
+        var mid = (lo + hi) / 2;
+        if (Math.floor(geoLonFromHelio("Mars", mid) / 30) === prevSign) lo = mid; else hi = mid;
+      }
+      var exJD = (lo + hi) / 2;
+      results.push({ JD: exJD, signIdx: sign2, sign: SIGNS[sign2], date: jdToLabel(exJD), iso: jdToISO(exJD), daysFromNow: Math.round(exJD - fromJD) });
+      prevSign = sign2;
+    }
+  }
+  return results;
+}
+
+// ─── Moon Phase Component ─────────────────────────────
+function MoonPhase({ planets }) {
+  const sun  = planets.find(function(p) { return p.name === "Sun"; });
+  const moon = planets.find(function(p) { return p.name === "Moon"; });
+  if (!sun || !moon) return null;
+
+  const elongation = norm(moon.raw - sun.raw);
+  const sep        = elongation > 180 ? 360 - elongation : elongation;
+  const tithi      = Math.floor(elongation / 12) + 1;
+
+  var phaseName, phaseCol, phaseNote, phaseIcon;
+  if      (sep < 15)  { phaseName = "Amavasya — New Moon";  phaseCol = "#94a3b8"; phaseNote = "Sun-Moon Conjunction (0)";   phaseIcon = "🌑"; }
+  else if (sep < 90)  { phaseName = "Shukla Paksha";         phaseCol = "#a3e635"; phaseNote = "Waxing";                    phaseIcon = "🌒"; }
+  else if (sep < 165) { phaseName = "Shukla Paksha";         phaseCol = "#38bdf8"; phaseNote = "Waxing Gibbous";             phaseIcon = "🌔"; }
+  else if (sep < 195) { phaseName = "Purnima — Full Moon";   phaseCol = "#fbbf24"; phaseNote = "Sun-Moon Opposition (180)"; phaseIcon = "🌕"; }
+  else if (sep < 270) { phaseName = "Krishna Paksha";        phaseCol = "#fb923c"; phaseNote = "Waning Gibbous";             phaseIcon = "🌖"; }
+  else                { phaseName = "Krishna Paksha";        phaseCol = "#f87171"; phaseNote = "Waning";                    phaseIcon = "🌘"; }
+
+  return (
+    <div style={{ marginBottom: 20, padding: "14px 18px", background: "#0c1828", borderRadius: 8,
+      border: "2px solid " + phaseCol + "50", display: "flex", flexWrap: "wrap", gap: 20, alignItems: "center" }}>
+      <div style={{ fontSize: 40 }}>{phaseIcon}</div>
+      <div>
+        <div style={{ color: phaseCol, fontSize: 16, fontWeight: "bold" }}>{phaseName}</div>
+        <div style={{ color: "#6090b0", fontSize: 12, marginTop: 3 }}>{phaseNote}</div>
+        <div style={{ color: "#3a6080", fontSize: 11, marginTop: 2 }}>Tithi {tithi} of 30</div>
+      </div>
+      <div style={{ marginLeft: "auto", textAlign: "right" }}>
+        <div style={{ color: phaseCol, fontSize: 22, fontWeight: "bold" }}>{sep.toFixed(1)}</div>
+        <div style={{ color: "#3a6080", fontSize: 11 }}>Sun-Moon separation (deg)</div>
+        <div style={{ color: "#3a6080", fontSize: 11 }}>Elongation {elongation.toFixed(1)}</div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Signal Guide Component ───────────────────────────
+function SignalGuideTab({ sgP1, setSgP1, sgAsp, setSgAsp, sgP2, setSgP2, INP, LBL }) {
+  var sig      = getSignal(sgP1, sgAsp, sgP2);
+  var bgMap    = { BULLISH:"#0a1f0a", BEARISH:"#2d0a0a", VOLATILE:"#1a1000", REVERSAL:"#1a0a2a", NEUTRAL:"#0a1020" };
+  return (
+    <div>
+      <div style={{display:"flex",flexWrap:"wrap",gap:12,alignItems:"flex-end",marginBottom:24}}>
+        <div><label style={LBL}>Planet 1</label>
+          <select value={sgP1} onChange={function(e){setSgP1(e.target.value);}} style={{...INP,width:145,cursor:"pointer"}}>
+            {PDEFS.map(function(p){return <option key={p.name} value={p.name}>{p.sym} {p.name}</option>;})}
+          </select></div>
+        <div><label style={LBL}>Aspect</label>
+          <select value={sgAsp} onChange={function(e){setSgAsp(parseFloat(e.target.value));}} style={{...INP,width:175,cursor:"pointer"}}>
+            {ASPDEFS.map(function(a){return <option key={a.deg} value={a.deg}>{a.sym} {a.name} ({a.deg}deg)</option>;})}
+          </select></div>
+        <div><label style={LBL}>Planet 2</label>
+          <select value={sgP2} onChange={function(e){setSgP2(e.target.value);}} style={{...INP,width:145,cursor:"pointer"}}>
+            {PDEFS.map(function(p){return <option key={p.name} value={p.name}>{p.sym} {p.name}</option>;})}
+          </select></div>
+      </div>
+      {sgP1 === sgP2
+        ? <div style={{padding:14,background:"#1a0a0a",borderRadius:6,color:"#f87171",fontSize:12}}>Select two different planets.</div>
+        : <div>
+            <div style={{padding:"20px 24px",background:bgMap[sig.sig]||"#0c1828",borderRadius:10,border:"2px solid "+sig.sc+"50",marginBottom:14}}>
+              <div style={{display:"flex",alignItems:"center",gap:14,marginBottom:14,flexWrap:"wrap"}}>
+                <div style={{fontSize:42}}>{sig.icon}</div>
+                <div style={{flex:1}}>
+                  <div style={{color:sig.sc,fontSize:18,fontWeight:"bold"}}>{sig.h}</div>
+                  <div style={{display:"flex",gap:10,marginTop:6,flexWrap:"wrap",alignItems:"center"}}>
+                    <span style={{padding:"3px 12px",borderRadius:20,background:sig.sc+"25",border:"1px solid "+sig.sc+"60",color:sig.sc,fontSize:12,fontWeight:"bold"}}>{sig.sig}</span>
+                    <span style={{color:"#3a6080",fontSize:12}}>
+                      {PDEFS.find(function(p){return p.name===sgP1;}) && PDEFS.find(function(p){return p.name===sgP1;}).sym} {sgP1}
+                      {" "}{ASPDEFS.find(function(a){return a.deg===sgAsp;}) && ASPDEFS.find(function(a){return a.deg===sgAsp;}).sym}{" "}
+                      {PDEFS.find(function(p){return p.name===sgP2;}) && PDEFS.find(function(p){return p.name===sgP2;}).sym} {sgP2}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div style={{padding:"10px 14px",background:"#070d18",borderRadius:6,borderLeft:"3px solid "+sig.sc,marginBottom:12}}>
+                <div style={{color:"#2a5070",fontSize:10,marginBottom:3}}>ANALOGY</div>
+                <div style={{color:"#c8d8e8",fontSize:14,fontStyle:"italic"}}>"{sig.analogy}"</div>
+              </div>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(200px,1fr))",gap:10}}>
+                {[["MARKET EFFECT",sig.mkt],["TRADING ACTION",sig.trade],["GANN CONNECTION",sig.gann]].map(function(item){
+                  return (<div key={item[0]} style={{padding:"10px 12px",background:"#070d18",borderRadius:6}}>
+                    <div style={{color:"#2a5070",fontSize:10,marginBottom:5}}>{item[0]}</div>
+                    <div style={{color:"#a0c0d0",fontSize:11,lineHeight:1.6}}>{item[1]}</div>
+                  </div>);
+                })}
+              </div>
+            </div>
+            <div style={{padding:"12px 14px",background:"#0c1828",borderRadius:6,border:"1px solid #0e2038"}}>
+              <div style={{color:"#2a5070",fontSize:10,marginBottom:8}}>QUICK REFERENCE — ALL ASPECTS FOR THIS PAIR</div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:7}}>
+                {ASPDEFS.map(function(a){
+                  var s=getSignal(sgP1,a.deg,sgP2), active=a.deg===sgAsp;
+                  return (<button key={a.deg} onClick={function(){setSgAsp(a.deg);}}
+                    style={{padding:"5px 10px",borderRadius:4,cursor:"pointer",fontFamily:"monospace",fontSize:11,
+                      background:active?s.sc+"30":"#070d18",border:"1px solid "+(active?s.sc+"80":"#1e3a5a"),color:active?s.sc:"#3a6080"}}>
+                    {a.name} — <span style={{fontWeight:"bold"}}>{s.sig}</span>
+                  </button>);
+                })}
+              </div>
+            </div>
+            <div style={{marginTop:8,fontSize:10,color:"#1a3050"}}>Based on Gann and Vedic financial astrology. Confirm with price action before trading.</div>
+          </div>
+      }
+    </div>
+  );
+}
+
+// ─── Mars Transit Component ───────────────────────────
+function MarsTransitTab() {
+  var todayJD  = getJD(TODAY);
+  var marsLon  = geoLonFromHelio("Mars", todayJD);
+  var curIdx   = Math.floor(marsLon / 30);
+  var curSign  = SIGNS[curIdx];
+  var curData  = MARS_IN_SIGNS[curSign] || {};
+  var upcoming = computeMarsTransits(todayJD, 8);
+  var daysLeft = upcoming.length > 0 ? upcoming[0].daysFromNow : "—";
+  return (
+    <div>
+      <div style={{padding:"20px 24px",background:"#0c1828",borderRadius:10,border:"2px solid "+(curData.tc||"#1e3a5a")+"60",marginBottom:20}}>
+        <div style={{display:"flex",alignItems:"center",gap:14,marginBottom:14,flexWrap:"wrap"}}>
+          <div style={{fontSize:38}}>{curData.icon||"♂"}</div>
+          <div style={{flex:1}}>
+            <div style={{color:"#f97316",fontSize:11,letterSpacing:"0.1em"}}>MARS IS CURRENTLY IN</div>
+            <div style={{color:curData.tc||"#f97316",fontSize:22,fontWeight:"bold"}}>{GLYPHS[curIdx]} {curSign}</div>
+            <div style={{display:"flex",gap:8,marginTop:4,flexWrap:"wrap"}}>
+              <span style={{color:curData.tc,fontSize:12,fontWeight:"bold"}}>{curData.strength} {curData.stars}</span>
+              <span style={{padding:"2px 10px",borderRadius:12,background:(curData.tc||"#f97316")+"25",border:"1px solid "+(curData.tc||"#f97316")+"50",color:curData.tc||"#f97316",fontSize:11,fontWeight:"bold"}}>{curData.tendency}</span>
+            </div>
+          </div>
+          <div style={{textAlign:"right"}}>
+            <div style={{color:curData.tc||"#f97316",fontSize:26,fontWeight:"bold"}}>{daysLeft}</div>
+            <div style={{color:"#2a5070",fontSize:11}}>days remaining</div>
+          </div>
+        </div>
+        <div style={{padding:"10px 14px",background:"#070d18",borderRadius:6,borderLeft:"3px solid "+(curData.tc||"#f97316"),marginBottom:12}}>
+          <div style={{color:"#2a5070",fontSize:10,marginBottom:3}}>ANALOGY</div>
+          <div style={{color:"#c8d8e8",fontSize:14,fontStyle:"italic"}}>"{curData.analogy}"</div>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(190px,1fr))",gap:10}}>
+          {[["MARKET EFFECT",curData.mkt],["KEY SECTORS",curData.sectors],["TRADING ACTION",curData.trade],["GANN CONNECTION",curData.gann]].map(function(item){
+            return (<div key={item[0]} style={{padding:"10px 12px",background:"#070d18",borderRadius:6}}>
+              <div style={{color:"#2a5070",fontSize:10,marginBottom:5}}>{item[0]}</div>
+              <div style={{color:"#a0c0d0",fontSize:11,lineHeight:1.5}}>{item[1]}</div>
+            </div>);
+          })}
+        </div>
+      </div>
+      <div style={{fontSize:10,color:"#2a5070",letterSpacing:"0.1em",marginBottom:10}}>UPCOMING MARS TRANSITS</div>
+      <div style={{display:"flex",flexDirection:"column",gap:8,marginBottom:22}}>
+        {upcoming.map(function(t,i){
+          var d=MARS_IN_SIGNS[t.sign]||{};
+          var dur=i<upcoming.length-1?upcoming[i+1].daysFromNow-t.daysFromNow:"—";
+          return (
+            <div key={i} style={{display:"flex",alignItems:"center",gap:12,padding:"11px 14px",background:"#0c1828",borderRadius:7,border:"1px solid "+(d.tc||"#1e3a5a")+"30",flexWrap:"wrap"}}>
+              <div style={{width:30,height:30,borderRadius:"50%",background:(d.tc||"#1e3a5a")+"25",border:"2px solid "+(d.tc||"#1e3a5a")+"60",display:"flex",alignItems:"center",justifyContent:"center",color:d.tc||"#c8d8e8",fontSize:15,flexShrink:0}}>{GLYPHS[t.signIdx]}</div>
+              <div style={{flex:1,minWidth:140}}>
+                <div style={{color:d.tc||"#c8d8e8",fontSize:13,fontWeight:"bold"}}>{t.sign} — {d.tendency||"—"}</div>
+                <div style={{color:"#4a7090",fontSize:11,marginTop:2}}>{t.date} · in {t.daysFromNow} days · ~{dur} days</div>
+              </div>
+              <span style={{padding:"2px 8px",borderRadius:10,background:(d.tc||"#1e3a5a")+"20",border:"1px solid "+(d.tc||"#1e3a5a")+"40",color:d.tc||"#c8d8e8",fontSize:10,fontWeight:"bold"}}>{d.stars} {d.strength}</span>
+              <div style={{fontSize:11,color:"#3a6080",maxWidth:180,textAlign:"right",fontStyle:"italic"}}>"{(d.analogy||"").split("—")[0].trim()}"</div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{fontSize:10,color:"#2a5070",letterSpacing:"0.1em",marginBottom:10}}>ALL 12 SIGNS — REFERENCE</div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(260px,1fr))",gap:8}}>
+        {SIGNS.map(function(sign,si){
+          var d=MARS_IN_SIGNS[sign]||{}, isCur=si===curIdx;
+          return (
+            <div key={sign} style={{padding:"11px 13px",background:isCur?"#0e1f0a":"#0c1828",borderRadius:6,border:"1px solid "+(isCur?(d.tc||"#4ade80")+"60":"#0e2038"),position:"relative",overflow:"hidden"}}>
+              <div style={{position:"absolute",top:0,left:0,bottom:0,width:3,background:d.tc||"#1e3a5a"}}/>
+              <div style={{display:"flex",justifyContent:"space-between",marginLeft:8}}>
+                <div>
+                  <span style={{color:d.tc||"#c8d8e8",fontSize:15}}>{GLYPHS[si]}</span>
+                  <span style={{color:d.tc||"#c8d8e8",fontWeight:"bold",fontSize:13,marginLeft:5}}>{sign}</span>
+                  {isCur&&<span style={{color:"#4ade80",fontSize:9,marginLeft:5}}>NOW</span>}
+                </div>
+                <span style={{color:d.tc||"#c8d8e8",fontSize:10,opacity:0.7}}>{d.stars||""}</span>
+              </div>
+              <div style={{marginLeft:8,marginTop:4}}>
+                <span style={{padding:"1px 7px",borderRadius:8,background:(d.tc||"#1e3a5a")+"20",color:d.tc||"#c8d8e8",fontSize:10,fontWeight:"bold"}}>{d.tendency||""}</span>
+                <div style={{color:"#4a7090",fontSize:10,marginTop:4,lineHeight:1.5}}>{d.sectors||""}</div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{marginTop:10,fontSize:10,color:"#1a3050"}}>Tropical zodiac. Keplerian orbit. Accuracy 1 day. Confirm with price action.</div>
+    </div>
+  );
+}
+
+// ─── Main App ─────────────────────────────────────────
+const TODAY = new Date().toISOString().split("T")[0];
+
+function GannAnalyzer() {
+  const [tab,        setTab]        = useState("s9");
+  const [price,      setPrice]      = useState("22500");
+  const [pivotPx,    setPivotPx]    = useState("22500");
+  const [pivotDt,    setPivotDt]    = useState(TODAY);
+  const [scale,      setScale]      = useState("50");
+  const [periods,    setPeriods]    = useState("60");
+  const [dir,        setDir]        = useState("up");
+  const [cycleStart, setCycleStart] = useState(TODAY);
+  const [astroDate,  setAstroDate]  = useState(TODAY);
+  const [sidereal,   setSidereal]   = useState(true);
+  const [playing,    setPlaying]    = useState(false);
+  const [playSpeed,  setPlaySpeed]  = useState(1);
+  const [subTab,     setSubTab]     = useState("chart");
+  const [afP1,       setAfP1]       = useState("Mars");
+  const [afP2,       setAfP2]       = useState("Sun");
+  const [afAsp,      setAfAsp]      = useState(0);
+  const [afResults,  setAfResults]  = useState([]);
+  const [afBusy,     setAfBusy]     = useState(false);
+
+  const SIX_MONTHS = (function() { var d = new Date(); d.setMonth(d.getMonth() + 6); return d.toISOString().split("T")[0]; })();
+  const [ephPlanet,  setEphPlanet]  = useState("Mars");
+  const [ephStart,   setEphStart]   = useState(TODAY);
+  const [ephEnd,     setEphEnd]     = useState(SIX_MONTHS);
+  const [ephResults, setEphResults] = useState([]);
+  const [ephBusy,    setEphBusy]    = useState(false);
+  const [ephFilter,  setEphFilter]  = useState("all");
+  const [sgP1,       setSgP1]       = useState("Moon");
+  const [sgAsp,      setSgAsp]      = useState(0);
+  const [sgP2,       setSgP2]       = useState("Mars");
+
+  // Playback animation
+  useEffect(function() {
+    if (!playing) return;
+    const id = setInterval(function() {
+      setAstroDate(function(prev) {
+        const d = new Date(prev);
+        d.setDate(d.getDate() + playSpeed);
+        return d.toISOString().split("T")[0];
+      });
+    }, 120);
+    return function() { clearInterval(id); };
+  }, [playing, playSpeed]);
+
+  const s9      = useMemo(function() { return getS9Levels(parseFloat(price) || 0); }, [price]);
+  const fanRows = useMemo(function() { return buildFanRows(parseFloat(pivotPx) || 0, pivotDt, parseFloat(scale) || 1, parseInt(periods) || 30, dir); }, [pivotPx, pivotDt, scale, periods, dir]);
+  const cycles  = useMemo(function() { return buildCycles(cycleStart); }, [cycleStart]);
+  const JD      = useMemo(function() { return getJD(astroDate); }, [astroDate]);
+  const ay      = useMemo(function() { return getAyanamsa(JD); }, [JD]);
+  const planets = useMemo(function() { return computePlanets(JD, sidereal); }, [JD, sidereal]);
+
+  const activeAspects = useMemo(function() {
+    const out = [];
+    for (let i = 0; i < planets.length; i++) {
+      for (let j = i + 1; j < planets.length; j++) {
+        const asp = getAspect(planets[i].raw, planets[j].raw);
+        if (asp) {
+          out.push({
+            p1: planets[i].name, sym1: planets[i].sym, col1: planets[i].col,
+            p2: planets[j].name, sym2: planets[j].sym, col2: planets[j].col,
+            ...asp,
+          });
+        }
+      }
+    }
+    return out.sort(function(a, b) { return Math.abs(a.exactOrb) - Math.abs(b.exactOrb); });
+  }, [planets]);
+
+  function runAspectFinder() {
+    setAfBusy(true);
+    setAfResults([]);
+    setTimeout(function() {
+      const res = findNextAspects(afP1, afP2, parseFloat(afAsp), JD);
+      setAfResults(res);
+      setAfBusy(false);
+    }, 60);
+  }
+
+  function runEphemeris() {
+    setEphBusy(true);
+    setEphResults([]);
+    setTimeout(function() {
+      var startJD = getJD(ephStart);
+      var endJD   = getJD(ephEnd);
+      var res     = scanPlanetTransits(ephPlanet, startJD, endJD, sidereal);
+      setEphResults(res);
+      setEphBusy(false);
+    }, 80);
+  }
+
+  function stepDate(days) {
+    setAstroDate(function(prev) {
+      const d = new Date(prev);
+      d.setDate(d.getDate() + days);
+      return d.toISOString().split("T")[0];
+    });
+  }
+
+  // Shared styles
+  const INP = {
+    background: "#0c1828", border: "1px solid #1e3a5a", color: "#fbbf24",
+    padding: "7px 12px", borderRadius: 5, fontSize: 13, fontFamily: "monospace", outline: "none",
+  };
+  const LBL = { color: "#3a6080", fontSize: 11, letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: 4, display: "block" };
+  const TH  = { padding: "8px 12px", color: "#2a5070", borderBottom: "1px solid #0e2038", fontSize: 10, textAlign: "left" };
+  const BTN = { padding: "7px 12px", border: "1px solid #1e3a5a", background: "#0c1828", color: "#60a5fa", borderRadius: 4, cursor: "pointer", fontFamily: "monospace", fontSize: 11 };
+
+  const TABS = ["s9", "grid", "fan", "cycles", "astro", "ephem", "signals", "mars"];
+  const TAB_LABELS = { s9:"Square of 9", grid:"Spiral Grid", fan:"Gann Fan", cycles:"Time Cycles", astro:"Astrology", ephem:"Ephemeris", signals:"Signal Guide", mars:"Mars Transits" };
+
+  return (
+    <div style={{ background: "#070d18", color: "#c8d8e8", minHeight: "100vh", fontFamily: "monospace", padding: 20 }}>
+
+      {/* Header */}
+      <div style={{ display: "flex", alignItems: "center", marginBottom: 22, paddingBottom: 14, borderBottom: "1px solid #0e2038" }}>
+        <span style={{ fontSize: 24, fontWeight: "bold", color: "#fbbf24" }}>GANN</span>
+        <span style={{ fontSize: 24, fontWeight: 300, color: "#60a0c0", marginLeft: 6 }}>ANALYZER</span>
+        <span style={{ fontSize: 10, color: "#1e3050", marginLeft: 8 }}>PRO</span>
+        <span style={{ marginLeft: "auto", fontSize: 10, color: "#1a3050" }}>S9 · Fan · Cycles · Astrology</span>
+      </div>
+
+      {/* Main tabs */}
+      <div style={{ display: "flex", gap: 3, marginBottom: 22, flexWrap: "wrap" }}>
+        {TABS.map(function(t) {
+          return (
+            <button key={t} onClick={function() { setTab(t); }} style={{
+              padding: "7px 14px", border: "none", cursor: "pointer", fontSize: 11, fontFamily: "monospace",
+              background: tab === t ? "#fbbf24" : "#0c1828",
+              color:      tab === t ? "#070d18" : "#3a6080",
+              borderRadius: 4, fontWeight: tab === t ? "bold" : "normal",
+            }}>
+              {TAB_LABELS[t]}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ── Square of 9 ── */}
+      {tab === "s9" && (
+        <div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "flex-end", marginBottom: 20 }}>
+            <div>
+              <label style={LBL}>Price</label>
+              <input value={price} onChange={function(e) { setPrice(e.target.value); }} style={{ ...INP, width: 150, fontSize: 17 }} />
+            </div>
+            <div style={{ padding: "7px 12px", background: "#0c1828", borderRadius: 5, border: "1px solid #0e2038" }}>
+              <div style={{ fontSize: 10, color: "#2a5070" }}>Root</div>
+              <div style={{ color: "#fbbf24", fontSize: 13 }}>{Math.sqrt(parseFloat(price) || 0).toFixed(5)}</div>
+            </div>
+            <div style={{ padding: "7px 12px", background: "#0c1828", borderRadius: 5, border: "1px solid #0e2038" }}>
+              <div style={{ fontSize: 10, color: "#2a5070" }}>Base</div>
+              <div style={{ color: "#60a5fa", fontSize: 13 }}>{(Math.round(Math.sqrt(parseFloat(price) || 0) / 0.125) * 0.125).toFixed(3)}</div>
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
+            <div style={{ flex: "1 1 420px", overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                <thead>
+                  <tr style={{ background: "#0c1828" }}>
+                    <th style={TH}>Level</th>
+                    <th style={TH}>Root</th>
+                    <th style={TH}>Angle</th>
+                    <th style={TH}>% Chg</th>
+                    <th style={TH}>Type</th>
+                    <th style={TH}>Strength</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {s9.map(function(l, i) {
+                    return (
+                      <tr key={i} style={{ borderBottom: "1px solid #0a1525", background: l.type === "C" ? "#1a1a00" : "transparent" }}>
+                        <td style={{ padding: "8px 12px", color: l.color, fontWeight: "bold", fontSize: 14 }}>{l.level.toLocaleString("en-IN")}</td>
+                        <td style={{ padding: "8px 12px", color: "#3a6080" }}>{l.root}</td>
+                        <td style={{ padding: "8px 12px", color: "#c08040" }}>{l.angle}</td>
+                        <td style={{ padding: "8px 12px", color: l.pct >= 0 ? "#f87171" : "#4ade80" }}>{l.pct >= 0 ? "+" : ""}{l.pct}%</td>
+                        <td style={{ padding: "8px 12px" }}>
+                          <span style={{ padding: "2px 8px", borderRadius: 3, fontSize: 10, background: l.type === "R" ? "#2d0a0a" : l.type === "S" ? "#0a1f0a" : "#1a1500", color: l.color }}>
+                            {l.type === "R" ? "RESIST" : l.type === "S" ? "SUPPRT" : "CURRENT"}
+                          </span>
+                        </td>
+                        <td style={{ padding: "8px 12px" }}>
+                          {l.isCardinal
+                            ? <span style={{ color: "#fbbf24", fontSize: 10 }}>CARDINAL</span>
+                            : <span style={{ color: "#1a3050", fontSize: 10 }}>inter</span>
+                          }
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+              <div style={{ fontSize: 10, color: "#2a5070" }}>ANGULAR MAP</div>
+              <AngularMap price={parseFloat(price) || 0} levels={s9} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Spiral Grid ── */}
+      {tab === "grid" && (
+        <div>
+          <div style={{ display: "flex", gap: 14, alignItems: "flex-end", marginBottom: 18 }}>
+            <div>
+              <label style={LBL}>Price</label>
+              <input value={price} onChange={function(e) { setPrice(e.target.value); }} style={{ ...INP, width: 150 }} />
+            </div>
+          </div>
+          <SpiralGrid price={parseFloat(price) || 0} />
+        </div>
+      )}
+
+      {/* ── Gann Fan ── */}
+      {tab === "fan" && (
+        <div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end", marginBottom: 18 }}>
+            <div><label style={LBL}>Pivot Price</label><input value={pivotPx} onChange={function(e) { setPivotPx(e.target.value); }} style={{ ...INP, width: 130 }} /></div>
+            <div><label style={LBL}>Pivot Date</label><input type="date" value={pivotDt} onChange={function(e) { setPivotDt(e.target.value); }} style={{ ...INP, width: 155 }} /></div>
+            <div><label style={LBL}>Scale pts/day</label><input value={scale} onChange={function(e) { setScale(e.target.value); }} style={{ ...INP, width: 100 }} /></div>
+            <div><label style={LBL}>Periods (days)</label><input value={periods} onChange={function(e) { setPeriods(e.target.value); }} style={{ ...INP, width: 90 }} /></div>
+            <div>
+              <label style={LBL}>Direction</label>
+              <select value={dir} onChange={function(e) { setDir(e.target.value); }} style={{ ...INP, width: 120, cursor: "pointer" }}>
+                <option value="up">Up Trend</option>
+                <option value="down">Down Trend</option>
+              </select>
+            </div>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 12 }}>
+            {FAN_ANGLES.map(function(a) {
+              return (
+                <div key={a.name} style={{ padding: "3px 9px", borderRadius: 3, fontSize: 11, background: a.col + "15", border: "1px solid " + a.col + "30", color: a.col }}>
+                  {a.name}
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ borderCollapse: "collapse", fontSize: 12, minWidth: 780 }}>
+              <thead>
+                <tr style={{ background: "#0c1828" }}>
+                  <th style={TH}>DATE</th>
+                  <th style={{ ...TH, textAlign: "right" }}>+D</th>
+                  {FAN_ANGLES.map(function(a) {
+                    return <th key={a.name} style={{ ...TH, textAlign: "right", color: a.col }}>{a.name}</th>;
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {fanRows.map(function(row, i) {
+                  return (
+                    <tr key={i} style={{ borderBottom: "1px solid #090f1a", background: row.t === 0 ? "#0c1f08" : row.isWeekend ? "#0e1028" : "transparent" }}>
+                      <td style={{ padding: "7px 12px", color: "#4a7080", whiteSpace: "nowrap" }}>{row.date}</td>
+                      <td style={{ padding: "7px 8px", textAlign: "right", color: "#1e4060" }}>+{row.t}</td>
+                      {FAN_ANGLES.map(function(a) {
+                        return (
+                          <td key={a.name} style={{ padding: "7px 8px", textAlign: "right", color: a.name === "1x1" ? "#34d399" : "#2a5070", fontWeight: a.name === "1x1" ? "bold" : "normal" }}>
+                            {row[a.name] && row[a.name].toLocaleString("en-IN")}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ── Time Cycles ── */}
+      {tab === "cycles" && (
+        <div>
+          <div style={{ display: "flex", gap: 14, alignItems: "flex-end", marginBottom: 18 }}>
+            <div>
+              <label style={LBL}>Start Date</label>
+              <input type="date" value={cycleStart} onChange={function(e) { setCycleStart(e.target.value); }} style={{ ...INP, width: 155 }} />
+            </div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: 10 }}>
+            {cycles.map(function(c, i) {
+              return (
+                <div key={i} style={{ background: "#0c1828", borderRadius: 6, padding: "12px 14px", border: "1px solid #0e2038", position: "relative", overflow: "hidden" }}>
+                  <div style={{ position: "absolute", top: 0, left: 0, bottom: 0, width: 3, background: c.c, opacity: 0.7 }} />
+                  <div style={{ display: "flex", justifyContent: "space-between", marginLeft: 8 }}>
+                    <div>
+                      <div style={{ color: c.c, fontSize: 22, fontWeight: "bold", lineHeight: 1 }}>{c.d}</div>
+                      <div style={{ color: "#1a4060", fontSize: 10 }}>DAYS</div>
+                    </div>
+                    <div style={{ textAlign: "right" }}>
+                      <div style={{ color: "#c8d8e8", fontSize: 13, fontWeight: "bold" }}>{c.date}</div>
+                      <div style={{ fontSize: 10, color: c.wkd ? "#f59e0b" : "#2a7040" }}>{c.dn}{c.wkd ? " weekend" : ""}</div>
+                    </div>
+                  </div>
+                  <div style={{ marginTop: 8, marginLeft: 8, display: "flex", justifyContent: "space-between" }}>
+                    <span style={{ color: "#5a8090", fontSize: 11 }}>{c.l}</span>
+                    <span style={{ color: c.c, fontSize: 10, opacity: 0.7 }}>{c.n}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── Astrology ── */}
+      {tab === "astro" && (
+        <div>
+          {/* Controls row */}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end", marginBottom: 16 }}>
+            <div>
+              <label style={LBL}>Date</label>
+              <input type="date" value={astroDate} onChange={function(e) { setAstroDate(e.target.value); }} style={{ ...INP, width: 155 }} />
+            </div>
+            <div>
+              <label style={LBL}>Playback</label>
+              <div style={{ display: "flex", gap: 4 }}>
+                <button style={BTN} onClick={function() { stepDate(-7); }}>{"<<"}</button>
+                <button style={BTN} onClick={function() { stepDate(-1); }}>{"<"}</button>
+                <button onClick={function() { setPlaying(!playing); }} style={{
+                  padding: "7px 14px", border: "1px solid " + (playing ? "#f87171" : "#4ade80"),
+                  background: playing ? "#3a0a0a" : "#0a1f0a",
+                  color: playing ? "#f87171" : "#4ade80",
+                  borderRadius: 4, cursor: "pointer", fontFamily: "monospace", fontSize: 11, fontWeight: "bold",
+                }}>
+                  {playing ? "STOP" : "PLAY"}
+                </button>
+                <button style={BTN} onClick={function() { stepDate(1); }}>{">"}</button>
+                <button style={BTN} onClick={function() { stepDate(7); }}>{">>"}</button>
+                <select value={playSpeed} onChange={function(e) { setPlaySpeed(parseInt(e.target.value)); }} style={{ ...INP, width: 90, fontSize: 11 }}>
+                  <option value={1}>1d/step</option>
+                  <option value={7}>7d/step</option>
+                  <option value={30}>30d/step</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label style={LBL}>Zodiac</label>
+              <div style={{ display: "flex", gap: 4 }}>
+                <button onClick={function() { setSidereal(true); }} style={{
+                  padding: "7px 10px", border: "1px solid " + (sidereal ? "#fbbf24" : "#1e3a5a"),
+                  borderRadius: 4, cursor: "pointer", fontSize: 10, fontFamily: "monospace",
+                  background: sidereal ? "#1a1500" : "#0c1828", color: sidereal ? "#fbbf24" : "#3a6080",
+                }}>Sidereal</button>
+                <button onClick={function() { setSidereal(false); }} style={{
+                  padding: "7px 10px", border: "1px solid " + (!sidereal ? "#fbbf24" : "#1e3a5a"),
+                  borderRadius: 4, cursor: "pointer", fontSize: 10, fontFamily: "monospace",
+                  background: !sidereal ? "#1a1500" : "#0c1828", color: !sidereal ? "#fbbf24" : "#3a6080",
+                }}>Tropical</button>
+              </div>
+            </div>
+            <div style={{ padding: "7px 12px", background: "#0c1828", borderRadius: 5, border: "1px solid #0e2038" }}>
+              <div style={{ fontSize: 10, color: "#2a5070" }}>Ayanamsa</div>
+              <div style={{ color: "#fbbf24", fontSize: 13 }}>{ay.toFixed(3)}</div>
+            </div>
+          </div>
+
+          {/* Sub-tabs */}
+          <div style={{ display: "flex", gap: 3, marginBottom: 18 }}>
+            <button onClick={function() { setSubTab("chart"); }} style={{
+              padding: "6px 14px", border: "none", cursor: "pointer", fontSize: 11, fontFamily: "monospace",
+              background: subTab === "chart" ? "#1e3a5a" : "#0c1828",
+              color:      subTab === "chart" ? "#7dd3fc" : "#3a6080", borderRadius: 4,
+            }}>Planetary Chart</button>
+            <button onClick={function() { setSubTab("finder"); }} style={{
+              padding: "6px 14px", border: "none", cursor: "pointer", fontSize: 11, fontFamily: "monospace",
+              background: subTab === "finder" ? "#1e3a5a" : "#0c1828",
+              color:      subTab === "finder" ? "#7dd3fc" : "#3a6080", borderRadius: 4,
+            }}>Aspect Date Finder</button>
+          </div>
+
+          {/* Chart view */}
+          {subTab === "chart" && (
+            <div>
+              <MoonPhase planets={planets} />
+              <div style={{ display: "flex", gap: 24, flexWrap: "wrap" }}>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+                  <div style={{ fontSize: 10, color: "#2a5070" }}>PLANETARY WHEEL — {astroDate}</div>
+                  <ZodiacWheel planets={planets} size={300} />
+                  <div style={{ fontSize: 10, color: "#1a3050", textAlign: "center", maxWidth: 280 }}>
+                    Press PLAY to animate. Lines = active aspects.
+                  </div>
+                </div>
+                <div style={{ flex: "1 1 380px" }}>
+                  <div style={{ fontSize: 10, color: "#2a5070", marginBottom: 8 }}>POSITIONS — {sidereal ? "SIDEREAL (LAHIRI)" : "TROPICAL"}</div>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                    <thead>
+                      <tr style={{ background: "#0c1828" }}>
+                        <th style={TH}>Planet</th>
+                        <th style={TH}>Long</th>
+                        <th style={TH}>Sign</th>
+                        <th style={TH}>Deg</th>
+                        <th style={TH}>Nakshatra</th>
+                        <th style={TH}>Spd/d</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {planets.map(function(p) {
+                        const inf = p.info;
+                        return (
+                          <tr key={p.name} style={{ borderBottom: "1px solid #0a1525" }}>
+                            <td style={{ padding: "8px 12px" }}>
+                              <span style={{ color: p.col, fontSize: 15, marginRight: 5 }}>{p.sym}</span>
+                              <span style={{ color: p.col, fontWeight: "bold" }}>{p.name}</span>
+                              {p.approx && <span style={{ color: "#2a5070", fontSize: 9, marginLeft: 4 }}>~</span>}
+                            </td>
+                            <td style={{ padding: "8px 10px", color: "#c8d8e8" }}>{inf.lon.toFixed(2)}</td>
+                            <td style={{ padding: "8px 10px" }}>
+                              <span style={{ color: inf.scol, fontSize: 13, marginRight: 3 }}>{inf.glyph}</span>
+                              <span style={{ color: inf.scol, fontSize: 11 }}>{inf.sign}</span>
+                            </td>
+                            <td style={{ padding: "8px 10px", color: "#fbbf24", fontWeight: "bold" }}>{inf.deg}</td>
+                            <td style={{ padding: "8px 10px", color: "#4a7090", fontSize: 11 }}>{inf.nakshatra}</td>
+                            <td style={{ padding: "8px 10px", color: p.spd < 0 ? "#c084fc" : "#4ade80", fontSize: 11 }}>
+                              {p.spd > 0 ? "+" : ""}{p.spd.toFixed(3)}{p.spd < 0 ? " Rx" : ""}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Active aspects */}
+              <div style={{ marginTop: 20 }}>
+                <div style={{ fontSize: 10, color: "#2a5070", marginBottom: 8 }}>ACTIVE ASPECTS ({activeAspects.length})</div>
+                {activeAspects.length === 0 && <div style={{ color: "#1a3050", fontSize: 12 }}>No major aspects active.</div>}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 7 }}>
+                  {activeAspects.map(function(a, i) {
+                    return (
+                      <div key={i} style={{ padding: "9px 12px", background: "#0c1828", borderRadius: 5, border: "1px solid " + a.col + "25", display: "flex", alignItems: "center", gap: 9 }}>
+                        <span style={{ fontSize: 18, color: a.col, minWidth: 22 }}>{a.sym}</span>
+                        <div>
+                          <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                            <span style={{ color: a.col1, fontSize: 13 }}>{a.sym1}</span>
+                            <span style={{ color: "#3a6080", fontSize: 11 }}>{a.p1}</span>
+                            <span style={{ color: "#1a3050" }}>—</span>
+                            <span style={{ color: a.col2, fontSize: 13 }}>{a.sym2}</span>
+                            <span style={{ color: "#3a6080", fontSize: 11 }}>{a.p2}</span>
+                          </div>
+                          <div style={{ display: "flex", gap: 7, marginTop: 2 }}>
+                            <span style={{ color: a.col, fontSize: 11, fontWeight: "bold" }}>{a.name}</span>
+                            <span style={{ color: "#2a5070", fontSize: 10 }}>orb {a.exactOrb > 0 ? "+" : ""}{a.exactOrb}</span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Ingress */}
+              <div style={{ marginTop: 20, padding: "12px 14px", background: "#0c1828", borderRadius: 6, border: "1px solid #0e2038" }}>
+                <div style={{ fontSize: 10, color: "#2a5070", marginBottom: 8 }}>NEXT SIGN INGRESS</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {planets.filter(function(p) { return p.name !== "Rahu" && p.name !== "Ketu"; }).map(function(p) {
+                    const degIn   = parseFloat(p.info.deg);
+                    const daysLeft = Math.abs(p.spd) > 0 ? parseFloat(((30 - degIn) / Math.abs(p.spd)).toFixed(1)) : null;
+                    const nextSign = SIGNS[(SIGNS.indexOf(p.info.sign) + 1) % 12];
+                    return (
+                      <div key={p.name} style={{ padding: "7px 10px", background: "#070d18", borderRadius: 4, border: "1px solid " + p.col + "20", minWidth: 120 }}>
+                        <div style={{ color: p.col, fontSize: 12, fontWeight: "bold" }}>{p.sym} {p.name}</div>
+                        <div style={{ color: "#4a7090", fontSize: 11, marginTop: 1 }}>{degIn} in {p.info.sign}</div>
+                        {daysLeft !== null
+                          ? <div style={{ color: "#fbbf24", fontSize: 11, marginTop: 1 }}>to {nextSign} in {daysLeft}d</div>
+                          : <div style={{ color: "#1a3050", fontSize: 11 }}>—</div>
+                        }
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Aspect Finder view */}
+          {subTab === "finder" && (
+            <div>
+              <div style={{ padding: "16px 20px", background: "#0c1828", borderRadius: 8, border: "1px solid #1e3a5a", marginBottom: 20 }}>
+                <div style={{ fontSize: 12, color: "#6090b0", marginBottom: 14 }}>
+                  Find the exact future date when two planets form a specific aspect
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end" }}>
+                  <div>
+                    <label style={LBL}>Planet 1</label>
+                    <select value={afP1} onChange={function(e) { setAfP1(e.target.value); }} style={{ ...INP, width: 140, cursor: "pointer" }}>
+                      {PDEFS.map(function(p) { return <option key={p.name} value={p.name}>{p.sym} {p.name}</option>; })}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={LBL}>Aspect</label>
+                    <select value={afAsp} onChange={function(e) { setAfAsp(parseFloat(e.target.value)); }} style={{ ...INP, width: 170, cursor: "pointer" }}>
+                      {ASPDEFS.map(function(a) { return <option key={a.deg} value={a.deg}>{a.sym} {a.name} ({a.deg}deg)</option>; })}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={LBL}>Planet 2</label>
+                    <select value={afP2} onChange={function(e) { setAfP2(e.target.value); }} style={{ ...INP, width: 140, cursor: "pointer" }}>
+                      {PDEFS.map(function(p) { return <option key={p.name} value={p.name}>{p.sym} {p.name}</option>; })}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={LBL}>Search from</label>
+                    <div style={{ padding: "7px 12px", background: "#070d18", borderRadius: 5, border: "1px solid #0e2038", fontSize: 12, color: "#4a7090" }}>{astroDate}</div>
+                  </div>
+                  <button
+                    onClick={runAspectFinder}
+                    disabled={afBusy || afP1 === afP2}
+                    style={{
+                      padding: "9px 20px", fontFamily: "monospace", fontSize: 13, fontWeight: "bold",
+                      background: (afBusy || afP1 === afP2) ? "#1a1a1a" : "#0a2a0a",
+                      border: "1px solid " + ((afBusy || afP1 === afP2) ? "#2a2a2a" : "#4ade80"),
+                      color: (afBusy || afP1 === afP2) ? "#2a2a2a" : "#4ade80",
+                      borderRadius: 5, cursor: (afBusy || afP1 === afP2) ? "not-allowed" : "pointer",
+                      marginTop: 20,
+                    }}>
+                    {afBusy ? "Searching..." : "Find Dates"}
+                  </button>
+                </div>
+                {afP1 === afP2 && (
+                  <div style={{ marginTop: 10, color: "#f87171", fontSize: 12 }}>Select two different planets.</div>
+                )}
+              </div>
+
+              {/* Results */}
+              {afResults.length > 0 && (
+                <div>
+                  <div style={{ fontSize: 12, color: "#6090b0", marginBottom: 12 }}>
+                    Next occurrences of{" "}
+                    <strong style={{ color: "#c8d8e8" }}>{afP1}</strong>
+                    {" "}{ASPDEFS.find(function(a) { return a.deg === afAsp; }) && ASPDEFS.find(function(a) { return a.deg === afAsp; }).sym}{" "}
+                    <strong style={{ color: "#c8d8e8" }}>{afP2}</strong>
+                    {" "}from {astroDate}:
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {afResults.map(function(r, i) {
+                      const asp = ASPDEFS.find(function(a) { return a.deg === afAsp; });
+                      return (
+                        <div key={i} style={{ padding: "14px 18px", background: "#0c1828", borderRadius: 8, border: "1px solid " + (asp ? asp.col + "30" : "#1e3a5a"), display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+                          <div style={{ width: 28, height: 28, borderRadius: "50%", background: asp ? asp.col + "20" : "#1e3a5a", border: "2px solid " + (asp ? asp.col : "#1e3a5a"), display: "flex", alignItems: "center", justifyContent: "center", color: asp ? asp.col : "#c8d8e8", fontSize: 13, fontWeight: "bold" }}>
+                            {i + 1}
+                          </div>
+                          <div>
+                            <div style={{ color: "#c8d8e8", fontSize: 18, fontWeight: "bold" }}>{r.label}</div>
+                            <div style={{ color: "#4a7090", fontSize: 12, marginTop: 2 }}>in {r.daysFrom} days · orb at exact: {r.orb.toFixed(3)} deg</div>
+                          </div>
+                          <div style={{ marginLeft: "auto" }}>
+                            <button
+                              onClick={function() { setAstroDate(r.iso); setSubTab("chart"); setPlaying(false); }}
+                              style={{ padding: "8px 14px", background: "#0a1f3a", border: "1px solid #1e3a5a", color: "#60a5fa", borderRadius: 4, cursor: "pointer", fontFamily: "monospace", fontSize: 11 }}>
+                              View Chart
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div style={{ marginTop: 10, fontSize: 10, color: "#1a3050" }}>
+                    Accuracy: Sun/Moon/outer planets approx 0.5 deg. Mercury/Venus are mean positions. Click View Chart to jump to that date.
+                  </div>
+                </div>
+              )}
+
+              {!afBusy && afResults.length === 0 && afP1 !== afP2 && (
+                <div style={{ padding: 16, background: "#0c1828", borderRadius: 6, border: "1px solid #0e2038", color: "#2a5070", fontSize: 12 }}>
+                  Select planets and aspect above, then click Find Dates.
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ── Ephemeris Tab ── */}
+      {tab === "ephem" && (
+        <div>
+          {/* Controls */}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "flex-end", marginBottom: 20 }}>
+            <div>
+              <label style={LBL}>Planet</label>
+              <select value={ephPlanet} onChange={function(e) { setEphPlanet(e.target.value); }} style={{ ...INP, width: 150, cursor: "pointer" }}>
+                {PDEFS.map(function(p) { return <option key={p.name} value={p.name}>{p.sym} {p.name}</option>; })}
+              </select>
+            </div>
+            <div>
+              <label style={LBL}>From</label>
+              <input type="date" value={ephStart} onChange={function(e) { setEphStart(e.target.value); }} style={{ ...INP, width: 155 }} />
+            </div>
+            <div>
+              <label style={LBL}>To (max 6 months)</label>
+              <input type="date" value={ephEnd} onChange={function(e) { setEphEnd(e.target.value); }} style={{ ...INP, width: 155 }} />
+            </div>
+            <div>
+              <label style={LBL}>Filter</label>
+              <select value={ephFilter} onChange={function(e) { setEphFilter(e.target.value); }} style={{ ...INP, width: 160, cursor: "pointer" }}>
+                <option value="all">All Events</option>
+                <option value="aspect">Aspects Only</option>
+                <option value="ingress">Sign Changes Only</option>
+                <option value="Conjunction">Conjunctions Only</option>
+                <option value="Opposition">Oppositions Only</option>
+                <option value="Square">Squares Only</option>
+                <option value="Trine">Trines Only</option>
+              </select>
+            </div>
+            <button onClick={runEphemeris} disabled={ephBusy} style={{
+              padding: "9px 20px", fontFamily: "monospace", fontSize: 13, fontWeight: "bold",
+              background: ephBusy ? "#1a1a1a" : "#0a1f3a",
+              border: "1px solid " + (ephBusy ? "#2a2a2a" : "#60a5fa"),
+              color: ephBusy ? "#2a2a2a" : "#60a5fa",
+              borderRadius: 5, cursor: ephBusy ? "not-allowed" : "pointer", marginTop: 20,
+            }}>
+              {ephBusy ? "Scanning..." : "Calculate"}
+            </button>
+          </div>
+
+          {/* Stats */}
+          {ephResults.length > 0 && (
+            <div style={{ display: "flex", gap: 16, marginBottom: 14, flexWrap: "wrap" }}>
+              {[
+                ["Total Events", ephResults.length, "#60a5fa"],
+                ["Aspects", ephResults.filter(function(e) { return e.type === "aspect"; }).length, "#4ade80"],
+                ["Sign Changes", ephResults.filter(function(e) { return e.type === "ingress"; }).length, "#fbbf24"],
+                ["Conjunctions", ephResults.filter(function(e) { return e.subtype === "Conjunction"; }).length, "#fbbf24"],
+                ["Oppositions", ephResults.filter(function(e) { return e.subtype === "Opposition"; }).length, "#c084fc"],
+                ["Squares", ephResults.filter(function(e) { return e.subtype === "Square"; }).length, "#f87171"],
+              ].map(function(item) {
+                return (
+                  <div key={item[0]} style={{ padding: "6px 12px", background: "#0c1828", borderRadius: 4, border: "1px solid #0e2038" }}>
+                    <div style={{ color: "#2a5070", fontSize: 9, letterSpacing: "0.08em" }}>{item[0].toUpperCase()}</div>
+                    <div style={{ color: item[2], fontSize: 16, fontWeight: "bold" }}>{item[1]}</div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Results table */}
+          {ephResults.length > 0 && (
+            <div style={{ overflowX: "auto", maxHeight: "65vh", overflowY: "auto", border: "1px solid #0e2038", borderRadius: 6 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                <thead style={{ position: "sticky", top: 0, background: "#0c1828", zIndex: 1 }}>
+                  <tr>
+                    <th style={TH}>Date</th>
+                    <th style={TH}>+Days</th>
+                    <th style={TH}>Event</th>
+                    <th style={TH}>Detail</th>
+                    <th style={TH}>Orb</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ephResults
+                    .filter(function(e) {
+                      if (ephFilter === "all")    return true;
+                      if (ephFilter === "aspect") return e.type === "aspect";
+                      if (ephFilter === "ingress")return e.type === "ingress";
+                      return e.subtype === ephFilter;
+                    })
+                    .map(function(ev, i) {
+                      var isIngress = ev.type === "ingress";
+                      var rowBg     = isIngress ? "#0e1f0a" : "transparent";
+                      return (
+                        <tr key={i} style={{ borderBottom: "1px solid #090f1a", background: rowBg }}>
+                          <td style={{ padding: "8px 12px", color: "#7090a0", whiteSpace: "nowrap", fontWeight: "bold" }}>{ev.date}</td>
+                          <td style={{ padding: "8px 10px", color: "#2a5070", textAlign: "right" }}>+{ev.daysFromStart}</td>
+                          <td style={{ padding: "8px 10px" }}>
+                            {isIngress ? (
+                              <span style={{ padding: "2px 8px", borderRadius: 3, background: ev.scol + "20", border: "1px solid " + ev.scol + "40", color: ev.scol, fontSize: 11 }}>
+                                {ev.glyph} Enters {ev.sign}
+                              </span>
+                            ) : (
+                              <span style={{ padding: "2px 8px", borderRadius: 3, background: ev.aspCol + "15", border: "1px solid " + ev.aspCol + "30", color: ev.aspCol, fontSize: 11 }}>
+                                {ev.aspSym} {ev.subtype}
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ padding: "8px 10px" }}>
+                            {isIngress ? (
+                              <span style={{ color: ev.p1col, fontSize: 13 }}>{ev.p1sym}</span>
+                            ) : (
+                              <span>
+                                <span style={{ color: ev.p1col, fontSize: 14 }}>{ev.p1sym}</span>
+                                <span style={{ color: "#3a6080", fontSize: 11, margin: "0 4px" }}>{ev.p1}</span>
+                                <span style={{ color: ev.aspCol, fontWeight: "bold", margin: "0 4px" }}>{ev.aspSym}</span>
+                                <span style={{ color: ev.p2col, fontSize: 14 }}>{ev.p2sym}</span>
+                                <span style={{ color: "#3a6080", fontSize: 11, margin: "0 4px" }}>{ev.p2}</span>
+                              </span>
+                            )}
+                          </td>
+                          <td style={{ padding: "8px 10px", color: ev.aspCol || "#2a5070", fontSize: 11 }}>
+                            {isIngress ? "—" : ev.orbAtExact.toFixed(2)}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  }
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {!ephBusy && ephResults.length === 0 && (
+            <div style={{ padding: 20, background: "#0c1828", borderRadius: 6, border: "1px solid #0e2038", color: "#2a5070", fontSize: 12 }}>
+              Select a planet, date range (up to 6 months), and click Calculate to see all aspects and sign changes.
+            </div>
+          )}
+
+          <div style={{ marginTop: 10, fontSize: 10, color: "#1a3050" }}>
+            Accuracy: Sun/Moon ~0.1°. Mercury/Venus/Mars/Jupiter/Saturn via Keplerian orbits ~0.5–1°. Rahu/Ketu ~0.1°. Always cross-check critical dates with Astro.com.
+          </div>
+        </div>
+      )}
+
+      {/* ── Signal Guide Tab ── */}
+      {tab === "signals" && <SignalGuideTab sgP1={sgP1} setSgP1={setSgP1} sgAsp={sgAsp} setSgAsp={setSgAsp} sgP2={sgP2} setSgP2={setSgP2} INP={INP} LBL={LBL} />}
+
+      {/* ── Mars Transits Tab ── */}
+      {tab === "mars" && <MarsTransitTab />}
+
+      <div style={{ marginTop: 28, paddingTop: 12, borderTop: "1px solid #0a1828", fontSize: 10, color: "#0e2038", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 4 }}>
+        <span>GANN ANALYZER PRO</span>
+        <span>Positions approx · Not financial advice</span>
+      </div>
+    </div>
+  );
+}
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(React.createElement(GannAnalyzer));
+  </script>
+</body>
+</html>
